@@ -11,7 +11,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-of
 .view{max-width:760px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
 .top{display:flex;align-items:center;gap:12px;padding:8px 0 14px}
 .top h1{font-size:28px;line-height:1.05;margin:0;letter-spacing:-.01em}
-.logo{width:44px;height:44px;color:var(--acc);flex:none}
+.logo{width:56px;height:56px;border-radius:50%;flex:none;object-fit:cover;box-shadow:0 1px 4px rgb(0 0 0/.25)}
 h2{font-size:18px;margin:26px 0 8px}
 .linkbox{background:var(--pan);border-radius:18px;padding:16px;display:grid;gap:12px}
 .linkbox label{font-weight:600}
@@ -199,3 +199,6 @@ details .qr{margin:8px 0}
 .rq .n1{color:#f3ece2;flex-basis:100%}
 .rq .n1 b{color:var(--acc)}
 .rq i{color:#8f8375;font-style:normal;font-size:12px}
+.sglogo{width:30px;height:30px;border-radius:50%;flex:none;align-self:center}
+.sghead{align-items:center}
+.sghead b{flex:1}
