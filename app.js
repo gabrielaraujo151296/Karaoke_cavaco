@@ -1187,6 +1187,7 @@
     const cli = connectAny(b, (topic, msg) => {
       if (topic !== pre + 'queue') return;
       try { Q = JSON.parse(msg.toString()); } catch (e) { return; }
+      Q.list.forEach(x => { if (x.c) tried.delete(x.id); }); // cifra apagada depois volta a ser preparada
       if (running && !song) loop();
       if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
     }, s => { if (s === 'ok') cli.subscribe(pre + 'queue', { qos: 1 }); else if (!running) say('Conectando…'); });
@@ -1362,6 +1363,18 @@
   // espelhar também com a tela inicial aberta: publica a fila
   setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|'; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
   $('#b-mirror').addEventListener('click', mirrorStart);
+  $('#b-redo').addEventListener('click', () => {
+    const inQ = getQ().includes(song.id);
+    modal(`<h3>Refazer os acordes</h3><p>Apaga a cifra e a pulsação desta música, inclusive as correções feitas à mão, e o app aprende de novo do zero.</p>
+      <div class="res"><button data-a="now">Apagar e ouvir agora neste celular</button>${inQ ? '<button data-a="prep">Apagar e deixar para o celular preparador</button>' : ''}</div>
+      <div class="acts"><button class="ghost" data-a="x">Cancelar</button></div>`,
+      (b, close) => {
+        const wipe = () => { stopListen(); song.frames = {}; song.onset = {}; song.chords = []; song.grid = null; song.key = null; song.edited = false; song.barAdj = null; save(); renderAll(); $('#s-sub').textContent = subText(); queueChanged(); };
+        b.querySelector('[data-a=x]').onclick = close;
+        b.querySelector('[data-a=now]').onclick = () => { close(); wipe(); if (player) { player.seek(0); startListen(); } };
+        const p = b.querySelector('[data-a=prep]'); if (p) p.onclick = () => { close(); wipe(); toast('Cifra apagada. O preparador vai ouvir esta música de novo.', 4000); };
+      });
+  });
   $('#b-addq').addEventListener('click', () => { toast(insertMsg(queueInsert(song.id))); });
   $('#q-shuffle').addEventListener('click', shuffleQueue);
   $('#r-more').addEventListener('click', rodaMore);
