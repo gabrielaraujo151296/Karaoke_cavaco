@@ -826,16 +826,18 @@
 
   /* ---------- fila ---------- */
   function getQ() { try { return JSON.parse(localStorage.getItem('kc-fila') || '[]'); } catch (e) { return []; } }
-  function setQ(q) { try { localStorage.setItem('kc-fila', JSON.stringify(q)); } catch (e) {} }
-  async function addToQueue(raw) {
+  function setQ(q) { try { localStorage.setItem('kc-fila', JSON.stringify(q)); } catch (e) {} queueChanged(); }
+  function queueChanged() { if (mirror) mirror.qKey = ''; }
+  async function addToQueue(raw, by) {
     const p = parseLink(raw);
-    if (p.err) { toast(p.err, 5000); return; }
+    if (p.err) { if (!by) toast(p.err, 5000); return; }
     let s = await store.get(p.id).catch(() => null);
     if (!s) s = { id: p.id, src: p.src, vid: p.vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() };
     const q = getQ(); if (!q.includes(s.id)) q.push(s.id); setQ(q);
-    await store.put(s); renderLib();
-    toast('Na fila. Buscando a letra…');
-    if (!s.title || !s.lyr) { await prepareMeta(s, null); const cur = await store.get(s.id); if (cur) { cur.title = s.title; cur.cover = s.cover; cur.query = s.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } await store.put(cur); } renderLib(); }
+    if (by) s.by = String(by).slice(0, 30);
+    await store.put(s); renderLib(); queueChanged();
+    toast(by ? by + ' pediu uma música. Buscando…' : 'Na fila. Buscando a letra…', 4000);
+    if (!s.title || !s.lyr) { await prepareMeta(s, null); const cur = await store.get(s.id); if (cur) { cur.title = s.title; cur.cover = s.cover; cur.query = s.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } await store.put(cur); } renderLib(); queueChanged(); if (by && s.title) toast(by + ' pôs na fila: ' + s.title, 4000); }
   }
   // preparar: toca as músicas sem acordes uma atrás da outra e ouve
   let prep = null;
@@ -922,8 +924,18 @@
       mirror = { code, b: 0, ok: false, songKey: '', lastPub: 0, lastT: 0, lastP: null, tries: 0 };
       const start = b => {
         mirror.b = b;
-        mirror.cli = connect(b, null, st => {
-          if (st === 'ok') { mirror.ok = true; mirror.songKey = ''; mirror.lastPub = 0; mirrorStatus(); }
+        mirror.cli = connect(b, (topic, msg) => {
+          if (!topic.endsWith('/add')) return;
+          let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
+          if (!j || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
+          if (!mirror.seen) mirror.seen = new Set();
+          const id = j.n || j.url; if (mirror.seen.has(id)) return; mirror.seen.add(id);
+          addToQueue(String(j.url).slice(0, 300), String(j.by || 'Alguém da roda').slice(0, 30));
+        }, st => {
+          if (st === 'ok') {
+            mirror.ok = true; mirror.songKey = ''; mirror.qKey = ''; mirror.lastPub = 0; mirrorStatus();
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/add', { qos: 1 });
+          }
           else if (!mirror.ok && (st === 'err' || st === 'off') && b === 0 && !mirror.tries++) { try { mirror.cli.end(true); } catch (e) {} start(1); mirrorShow(); }
           else mirrorStatus(st);
         });
@@ -941,7 +953,7 @@
     const url = mirrorURL();
     let svg = '';
     try { const qr = window.qrcode(0, 'M'); qr.addData(url); qr.make(); svg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) {}
-    modal(`<h3>Espelhar para o cantor</h3><p>No celular do cantor, aponte a câmera para o código ou abra o link. A letra acompanha a música que estiver aberta aqui, também quando você passar para a próxima da fila.</p>
+    modal(`<h3>Espelhar para a roda</h3><p>Quem ler o código (ou abrir o link) vê a letra acompanhando a música aberta aqui e pode pedir músicas para a fila. Vale para quantos celulares quiser.</p>
       <div class="qr">${svg}<code>${esc(url)}</code><small id="mr-st">Conectando…</small></div>
       <div class="acts"><button class="ghost" data-a="off">Parar de espelhar</button><button class="ghost" data-a="copy">Copiar link</button><button class="primary" data-a="x">Fechar</button></div>`,
       (b, close) => {
@@ -950,6 +962,13 @@
         b.querySelector('[data-a=off]').onclick = () => { close(); mirrorStop(); };
       });
     mirrorStatus();
+  }
+  async function pubQueue() {
+    if (!mirror || !mirror.ok) return;
+    const q = getQ();
+    const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
+    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '' }));
+    mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: song ? song.id : '', list }), { retain: true, qos: 1 });
   }
   function mirrorStop() { if (!mirror) return; try { mirror.cli.end(true); } catch (e) {} mirror = null; toast('Espelhamento parado.'); }
   function mirrorTick(t) {
@@ -963,6 +982,8 @@
       mirror.cli.publish(pre + 'song', JSON.stringify({ id: song.id, title: song.title || '', key: song.key ? C.keyName(song.key, song.tr, flats()) : '', synced: !!(L && L.synced), lines }), { retain: true, qos: 1 });
       mirror.lastPub = 0;
     }
+    const qk = getQ().join(',') + '|' + song.id;
+    if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); }
     const playing = roda.on ? roda.playing : !!(player && player.playing());
     const speed = roda.on ? roda.speed : (player && player.rate) || 1;
     const nowMs = performance.now();
@@ -980,12 +1001,38 @@
     document.title = 'Letra · Karaokê do cavaco';
     const st = $('#sg-st');
     try { await mqttLib(); } catch (e) { st.textContent = 'Sem internet'; return; }
-    let S = null, clk = null, li = -2;
+    let S = null, clk = null, li = -2, Q = null;
     const pre = 'kcavaco/v1/' + code + '/';
+    const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<button disabled>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · tocando' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</button>`).join('');
+    const openQueue = () => {
+      let nm = ''; try { nm = localStorage.getItem('kc-nome') || ''; } catch (e) {}
+      modal(`<h3>Fila da roda</h3><div class="res" id="gq">${qList()}</div>
+        <form id="gf" class="res"><label for="gl">Pedir música: cole o link do YouTube ou do Spotify</label>
+        <div class="row"><input id="gl" type="url" inputmode="url" placeholder="https://youtu.be/…"><button type="button" class="ghost" id="gp">Colar</button></div>
+        <input id="gn" placeholder="Seu nome (opcional)" value="${esc(nm)}" maxlength="30">
+        <button class="primary">Pôr na fila</button></form>
+        <div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
+        (bx, close) => {
+          bx.querySelector('[data-a=x]').onclick = close;
+          bx.querySelector('#gp').onclick = async () => { try { bx.querySelector('#gl').value = await navigator.clipboard.readText(); } catch (e) { bx.querySelector('#gl').focus(); } };
+          bx.querySelector('#gf').onsubmit = e => {
+            e.preventDefault();
+            const url = bx.querySelector('#gl').value.trim(), by = bx.querySelector('#gn').value.trim();
+            const pl = parseLink(url);
+            if (pl.err) { toast(pl.err, 5000); return; }
+            try { localStorage.setItem('kc-nome', by); } catch (e) {}
+            cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
+            bx.querySelector('#gl').value = '';
+            toast('Pedido enviado. Aparece na fila em instantes.');
+          };
+        });
+    };
+    $('#sg-q').addEventListener('click', openQueue);
     const cli = connect(b, (topic, msg) => {
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
       if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
       if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }
+      if (topic === pre + 'queue') { Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); }
     }, s => { st.textContent = s === 'ok' ? 'Conectado' : 'Reconectando…'; if (s === 'ok') cli.subscribe(pre + '#', { qos: 1 }); });
     const drawSong = () => {
       $('#sg-title').textContent = S.title || 'Música';
@@ -1018,7 +1065,7 @@
     const byId = {}; all.forEach(s => { byId[s.id] = s; });
     let q = getQ().filter(id => byId[id]); setQ(q);
     $('#q-count').textContent = q.length ? q.length + (q.length > 1 ? ' músicas' : ' música') : '';
-    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}</span><small>${s.lyr ? 'letra ok' : 'sem letra'} · ${s.chords.length ? '<span class="st">acordes ok</span>' : 'sem acordes'}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
+    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${s.chords.length ? '<span class="st">acordes ok</span>' : 'sem acordes'}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
       : '<li class="empty">Fila vazia. Cole um link e toque em Pôr na fila, ou use + fila nas suas músicas.</li>';
     $('#q-prep').disabled = $('#q-roda').disabled = !q.length;
     const list = all.sort((a, b) => b.updated - a.updated);
@@ -1051,6 +1098,8 @@
   $('#q-prep').addEventListener('click', prepAsk);
   $('#q-roda').addEventListener('click', startQueueRoda);
   $('#q-mirror').addEventListener('click', mirrorStart);
+  // espelhar também com a tela inicial aberta: publica a fila
+  setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|'; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
   $('#b-mirror').addEventListener('click', mirrorStart);
   $('#b-addq').addEventListener('click', () => { const q = getQ(); if (!q.includes(song.id)) { q.push(song.id); setQ(q); } toast('Na fila (' + q.length + ').'); });
   $('#r-more').addEventListener('click', rodaMore);
