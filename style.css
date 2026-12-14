@@ -202,3 +202,5 @@ details .qr{margin:8px 0}
 .sglogo{width:30px;height:30px;border-radius:50%;flex:none;align-self:center}
 .sghead{align-items:center}
 .sghead b{flex:1}
+.res button:disabled{opacity:.4}
+.res button[aria-pressed=true]{outline:2px solid var(--acc);outline-offset:-2px}

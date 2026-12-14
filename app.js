@@ -525,6 +525,7 @@
     if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
     const src = ctx.createMediaStreamSource(stream);
     const rate = (player && player.rate) || 1;
+    song.learnRate = Object.keys(song.frames || {}).length ? Math.max(song.learnRate || 1, rate) : rate;
     // em velocidade maior a janela encolhe, para cobrir o mesmo trecho de música
     const an = ctx.createAnalyser(); an.fftSize = rate >= 1.4 ? 8192 : 16384; an.smoothingTimeConstant = 0; src.connect(an);
     const lagReal = an.fftSize / ctx.sampleRate / 2 + 0.13;
@@ -593,6 +594,7 @@
     const r = C.decode(fr);
     song.chords = r.chords; song.key = r.key;
     song.grid = C.beatTrack(song.onset, song.chords) || song.grid || null;
+    song.cov = coverage();
     rvDirty = true;
     $('#s-sub').textContent = subText(); updateKey();
     save(); renderSheet();
@@ -989,25 +991,58 @@
   }
   // preparar: toca as músicas sem acordes uma atrás da outra e ouve
   let prep = null;
-  function prepAsk() {
-    modal(`<h3>Preparar acordes da fila</h3><p>O celular vai tocar cada música que ainda não tem acordes e ouvir pelo microfone. Deixe o volume alto, a tela ligada e o ambiente quieto. Em velocidade maior termina antes, mas pode errar um pouco mais.</p>
-      <div class="res"><button data-r="1">Velocidade normal (mais preciso)</button><button data-r="1.5">1,5× (só YouTube, erra um pouco mais)</button><button data-r="2">2× (só YouTube, erra bem mais — só para uma prévia)</button></div>
+  // situação dos acordes de uma música
+  function chordState(s) {
+    if (!s.chords || !s.chords.length) return 'none';
+    if ((s.learnRate || 1) > 1.01) return 'fast';
+    const cov = s.cov != null ? s.cov : (Object.keys(s.frames || {}).length ? coverage(s) : 100);
+    if (s.dur && cov < 80) return 'part';
+    if (!s.grid) return 'part';
+    return 'ok';
+  }
+  function chordLabel(s) {
+    const st = chordState(s);
+    return st === 'ok' ? '<span class="st">acordes ok</span>' : st === 'fast' ? 'acordes em ' + String(s.learnRate).replace('.', ',') + '× (refazer)' : st === 'part' ? 'acordes incompletos' : 'sem acordes';
+  }
+  async function prepAsk() {
+    const all = await store.all().catch(() => []);
+    const byId = {}; all.forEach(s => { byId[s.id] = s; });
+    const q = getQ().filter(id => byId[id]);
+    const pendQ = q.filter(id => chordState(byId[id]) !== 'ok');
+    const pendAll = all.filter(s => chordState(s) !== 'ok').map(s => s.id);
+    // fila primeiro, na ordem da fila; depois o resto da biblioteca
+    const allOrdered = pendQ.concat(pendAll.filter(id => !pendQ.includes(id)));
+    if (!allOrdered.length) { toast('Todas as músicas já estão com acordes ok.'); return; }
+    let scope = pendQ.length ? 'q' : 'all';
+    modal(`<h3>Aprender pendentes</h3><p>Só as músicas que ainda não estão ok: sem acordes, ouvidas pela metade ou aprendidas acelerado (essas são refeitas do zero). O celular toca cada uma e ouve pelo microfone: volume alto, tela ligada, ambiente quieto.</p>
+      <div class="res" id="pscope">
+        <button data-s="q" ${pendQ.length ? '' : 'disabled'}>Da fila: ${pendQ.length} pendente(s)</button>
+        <button data-s="all">De todas as minhas músicas: ${allOrdered.length} pendente(s)</button>
+      </div>
+      <p><b>Velocidade</b></p>
+      <div class="res"><button data-r="1">Normal (mais preciso)</button><button data-r="1.5">1,5× (só YouTube, erra um pouco mais)</button><button data-r="2">2× (só YouTube, erra bem mais)</button></div>
       <div class="acts"><button class="ghost" data-a="x">Cancelar</button></div>`,
       (b, close) => {
+        const upd = () => b.querySelectorAll('[data-s]').forEach(x => x.setAttribute('aria-pressed', x.dataset.s === scope));
+        b.querySelectorAll('[data-s]').forEach(x => x.onclick = () => { if (!x.disabled) { scope = x.dataset.s; upd(); } });
+        upd();
         b.querySelector('[data-a=x]').onclick = close;
-        b.querySelectorAll('[data-r]').forEach(x => x.onclick = () => { close(); prepQueue(+x.dataset.r); });
+        b.querySelectorAll('[data-r]').forEach(x => x.onclick = () => { close(); prepQueue(+x.dataset.r, scope === 'q' ? pendQ : allOrdered); });
       });
   }
-  async function prepQueue(rate) {
-    const q = getQ(); if (!q.length) { toast('A fila está vazia.'); return; }
+  async function prepQueue(rate, ids) {
+    if (!ids || !ids.length) { toast('Nada pendente.'); return; }
     prep = { rate, stop: false, done: 0, skipped: 0 };
     try { prep.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
     history.pushState({ v: 'song' }, '', '#musica');
-    for (let i = 0; i < q.length && !prep.stop; i++) {
-      const s = await store.get(q[i]); if (!s) continue;
-      if (s.chords.length && s.grid && coverage(s) >= 80) continue;
+    for (let i = 0; i < ids.length && !prep.stop; i++) {
+      const s = await store.get(ids[i]); if (!s) continue;
+      const st = chordState(s);
+      if (st === 'ok') continue;
+      // aprendida acelerado, ou mais rápido que agora: refaz do zero; incompleta: completa
+      if (st === 'fast' && rate <= (s.learnRate || 1)) { s.frames = {}; s.onset = {}; s.chords = []; s.grid = null; s.key = null; s.edited = false; s.cov = null; s.learnRate = 1; await store.put(s); }
       await openSong(s, !s.lyr);
-      prepBar(i, q.length);
+      prepBar(i, ids.length);
       const pl = await songReady;
       if (!pl || pl.kind === 'ext' || prep.err) { prep.skipped++; prep.err = false; continue; }
       if (rate !== 1) pl.setRate(rate);
@@ -1031,11 +1066,11 @@
     const r = prep; prep = null;
     if (r.lock) r.lock.release().catch(() => {});
     $('#prepbar').hidden = true;
-    toast(r.stop ? 'Preparo interrompido.' : `Fila pronta: ${r.done} música(s) ouvidas${r.skipped ? ', ' + r.skipped + ' pulada(s)' : ''}.`, 6000);
+    toast(r.stop ? 'Aprendizado interrompido.' : `Pronto: ${r.done} música(s) ouvidas${r.skipped ? ', ' + r.skipped + ' pulada(s)' : ''}.`, 6000);
   }
   function prepBar(i, n) {
     const b = $('#prepbar'); b.hidden = false;
-    b.innerHTML = `<p>Preparando a fila: música ${i + 1} de ${n}. Deixe tocar até o fim.</p><div class="row"><button class="ghost" data-p="skip">Pular esta</button><button class="primary" data-p="stop">Parar</button></div>`;
+    b.innerHTML = `<p>Aprendendo pendentes: música ${i + 1} de ${n}. Deixe tocar até o fim.</p><div class="row"><button class="ghost" data-p="skip">Pular esta</button><button class="primary" data-p="stop">Parar</button></div>`;
     b.querySelector('[data-p=stop]').onclick = () => { if (prep) prep.stop = true; };
     b.querySelector('[data-p=skip]').onclick = () => { if (prep) prep.err = true; };
   }
@@ -1150,6 +1185,7 @@
     if (s.edited && s.chords.length) return; // não apaga correções feitas à mão
     s.chords = j.chords.filter(c => typeof c.t === 'number' && typeof c.r === 'number').map(c => ({ t: c.t, r: c.r, q: C.QLIST.includes(c.q) ? c.q : '' }));
     s.key = j.key || s.key; s.grid = j.grid || s.grid; if (!s.dur && j.dur) s.dur = j.dur;
+    s.learnRate = j.rate || 1; s.cov = j.cov != null ? j.cov : 100;
     if (s === song) { save(); renderSheet(); updateKey(); $('#s-sub').textContent = subText(); rvDirty = true; }
     else { s.updated = Date.now(); await store.put(s); }
     renderLib(); queueChanged();
@@ -1278,7 +1314,7 @@
       } else prep.err = true;
       const ok = !prep.err && song.chords.length > 2;
       if (ok) {
-        cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur }), { qos: 1 });
+        cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur, rate, cov: coverage() }), { qos: 1 });
         addLog('Pronta: ' + item.t + ' (' + song.chords.length + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + ')');
       } else addLog((prep.stop || !running ? 'Parada: ' : 'Não deu: ') + item.t);
       if (player) { player.destroy(); player = null; }
@@ -1376,12 +1412,13 @@
     const byId = {}; all.forEach(s => { byId[s.id] = s; });
     let q = getQ().filter(id => byId[id]); setQ(q);
     $('#q-count').textContent = q.length ? q.length + (q.length > 1 ? ' músicas' : ' música') : '';
-    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}${id === curQ ? ' · <b class="st">atual</b>' : ''}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${s.chords.length ? '<span class="st">acordes ok</span>' : 'sem acordes'}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
+    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}${id === curQ ? ' · <b class="st">atual</b>' : ''}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${chordLabel(s)}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
       : '<li class="empty">Fila vazia. Cole um link e toque em Pôr na fila, ou use + fila nas suas músicas.</li>';
-    $('#q-prep').disabled = $('#q-roda').disabled = $('#q-shuffle').disabled = !q.length;
+    $('#q-roda').disabled = $('#q-shuffle').disabled = !q.length;
+    $('#q-prep').disabled = !all.length;
     const list = all.sort((a, b) => b.updated - a.updated);
     const ul = $('#lib');
-    ul.innerHTML = list.length ? list.map(s => `<li><button class="open" data-id="${esc(s.id)}"><span>${esc(s.title || 'Sem título')}</span><small>${s.src === 'yt' ? 'YouTube' : 'Spotify'} · ${s.key ? 'tom ' + esc(C.keyName(s.key, s.tr, C.useFlats(s.key, s.tr))) : 'sem acordes'}${s.chords && s.chords.length ? ' · ' + s.chords.length + ' acordes' : ''}</small></button><button class="mv" data-addq="${esc(s.id)}" aria-label="Pôr na fila">+</button><button class="ghost icon" data-del="${esc(s.id)}" aria-label="Apagar">&#215;</button></li>`).join('')
+    ul.innerHTML = list.length ? list.map(s => `<li><button class="open" data-id="${esc(s.id)}"><span>${esc(s.title || 'Sem título')}</span><small>${s.src === 'yt' ? 'YouTube' : 'Spotify'} · ${s.key ? 'tom ' + esc(C.keyName(s.key, s.tr, C.useFlats(s.key, s.tr))) + ' · ' : ''}${chordLabel(s)}</small></button><button class="mv" data-addq="${esc(s.id)}" aria-label="Pôr na fila">+</button><button class="ghost icon" data-del="${esc(s.id)}" aria-label="Apagar">&#215;</button></li>`).join('')
       : '<li class="empty">Nenhuma música ainda. Cole um link acima.</li>';
   }
   $('#queue').addEventListener('click', async e => {
@@ -1418,7 +1455,7 @@
       <div class="res"><button data-a="now">Apagar e ouvir agora neste celular</button>${inQ ? '<button data-a="prep">Apagar e deixar para o celular preparador</button>' : ''}</div>
       <div class="acts"><button class="ghost" data-a="x">Cancelar</button></div>`,
       (b, close) => {
-        const wipe = () => { stopListen(); song.frames = {}; song.onset = {}; song.chords = []; song.grid = null; song.key = null; song.edited = false; song.barAdj = null; save(); renderAll(); $('#s-sub').textContent = subText(); queueChanged(); };
+        const wipe = () => { stopListen(); song.frames = {}; song.onset = {}; song.chords = []; song.grid = null; song.key = null; song.edited = false; song.barAdj = null; song.cov = null; song.learnRate = 1; save(); renderAll(); $('#s-sub').textContent = subText(); queueChanged(); };
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=now]').onclick = () => { close(); wipe(); if (player) { player.seek(0); startListen(); } };
         const p = b.querySelector('[data-a=prep]'); if (p) p.onclick = () => { close(); wipe(); toast('Cifra apagada. O preparador vai ouvir esta música de novo.', 4000); };
