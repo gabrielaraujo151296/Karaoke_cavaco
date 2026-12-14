@@ -180,3 +180,6 @@ details .qr{margin:8px 0}
 }
 .sing{padding-top:max(12px,env(safe-area-inset-top))}
 .res .mv:disabled{opacity:.3}
+.topacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.topacts button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+.topacts .wide{margin-top:0}
