@@ -1083,7 +1083,7 @@
       });
     };
     go();
-    return { publish: (...x) => cli.publish(...x), subscribe: (...x) => cli.subscribe(...x) };
+    return { publish: (...x) => cli.publish(...x), subscribe: (...x) => cli.subscribe(...x), ready: () => !!(cli && cli.connected) };
   }
   function mirrorStatus(st) {
     const el = document.getElementById('mr-st'); if (!el) return;
@@ -1224,11 +1224,11 @@
     $('#singer').hidden = false;
     document.title = 'Letra · Karaokê do cavaco';
     const st = $('#sg-st');
-    try { await mqttLib(); } catch (e) { st.textContent = 'Sem internet'; return; }
-    let S = null, clk = null, li = -2, Q = null;
+    let S = null, clk = null, li = -2, Q = null, cli = null;
     const pre = 'kcavaco/v1/' + code + '/';
     const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
     const send = (url, by) => {
+      if (!cli || !cli.ready()) { toast('Ainda conectando à roda. Tente de novo em alguns segundos.', 4000); return; }
       cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
       $('#sg-link').value = '';
       toast('Pedido enviado. Entra na fila em instantes.');
@@ -1260,7 +1260,7 @@
         (bx, close) => {
           bx.querySelector('[data-a=x]').onclick = () => { try { localStorage.setItem('kc-nome', bx.querySelector('#gn2').value.trim()); } catch (e) {} close(); };
           bx.querySelector('#gq').addEventListener('click', e => {
-            const m = e.target.closest('[data-mv]'); if (!m || m.disabled) return;
+            const m = e.target.closest('[data-mv]'); if (!m || m.disabled || !cli || !cli.ready()) return;
             cli.publish(pre + 'move', JSON.stringify({ id: m.dataset.id, d: +m.dataset.mv, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
             const i = Q.list.findIndex(x => x.id === m.dataset.id), k = i + +m.dataset.mv;
             if (i >= 0 && k >= 0 && k < Q.list.length) { [Q.list[i], Q.list[k]] = [Q.list[k], Q.list[i]]; bx.querySelector('#gq').innerHTML = qList(); }
@@ -1268,7 +1268,8 @@
         });
     };
     $('#sg-q').addEventListener('click', openQueue);
-    const cli = connectAny(b, (topic, msg) => {
+    try { await mqttLib(); } catch (e) { st.textContent = 'Sem internet'; return; }
+    cli = connectAny(b, (topic, msg) => {
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
       if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
       if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }

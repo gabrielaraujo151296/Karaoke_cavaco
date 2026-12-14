@@ -27,7 +27,7 @@
     <button id="q-shuffle" class="ghost">Embaralhar fila</button>
     <button id="q-mirror" class="ghost">Espelhar</button>
   </section>
-  <form id="f-link" class="linkbox">
+  <form id="f-link" class="linkbox" action="javascript:void 0">
     <label for="link">Cole o link do YouTube ou de uma música do Spotify</label>
     <div class="row">
       <input id="link" type="url" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…">
@@ -96,7 +96,7 @@
 <main id="singer" class="sing" hidden>
   <header>
     <div class="sghead"><b id="sg-title">Karaokê do cavaco</b><span id="sg-st">Conectando…</span></div>
-    <form id="sg-form" class="sgform">
+    <form id="sg-form" class="sgform" action="javascript:void 0" onsubmit="return false">
       <div class="row"><input id="sg-link" type="url" inputmode="url" autocomplete="off" placeholder="Cole o link do YouTube ou Spotify"><button type="button" id="sg-paste" class="ghost">Colar</button></div>
       <div class="sgbtns"><button class="primary" type="submit">Pedir música</button><button type="button" id="sg-q" class="ghost">Ver fila</button></div>
     </form>
