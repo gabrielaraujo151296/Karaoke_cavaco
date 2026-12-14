@@ -90,6 +90,15 @@
   <button id="sg-q" class="primary sgq">Fila / pedir música</button>
 </main>
 
+<main id="prepview" class="view prepv" hidden>
+  <header class="top"><h1>Preparador de acordes</h1></header>
+  <p class="hint">Deixe este celular longe da roda, com volume alto e tela ligada. Ele toca as músicas da fila que ainda não têm acordes e manda as cifras para o celular do cavaco.</p>
+  <p id="pv-st" class="pvst">Conectando…</p>
+  <div class="row pvrate"><button class="chip" data-rate="1" aria-pressed="true">Normal</button><button class="chip" data-rate="1.5" aria-pressed="false">1,5×</button><button class="chip" data-rate="2" aria-pressed="false">2×</button></div>
+  <button id="pv-start" class="primary wide">Começar</button>
+  <ul id="pv-log" class="pvlog"></ul>
+</main>
+
 <div id="modal" class="modal" hidden><div class="box" role="dialog" aria-modal="true"></div></div>
 <div id="toast" class="toast" hidden></div>
 

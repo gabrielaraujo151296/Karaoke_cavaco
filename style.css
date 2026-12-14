@@ -162,3 +162,10 @@ body:has(#singer:not([hidden])){--bg:#17110c;--ink:#f3ece2;--pan:#2a211a;--line:
 body:has(#singer:not([hidden])) .primary{color:#1b140e}
 .res button:disabled{opacity:1;cursor:default}
 .res .primary{background:var(--accbg);color:#1b140e;text-align:center;font-weight:700}
+.prepv{display:grid;gap:12px;align-content:start}
+.prepv .playerbox{margin-top:4px}
+.pvst{margin:0;font-weight:700}
+.pvrate{flex-wrap:wrap}
+.pvlog{margin:0;padding-left:20px;color:var(--mut);font-size:15px}
+details summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+details .qr{margin:8px 0}

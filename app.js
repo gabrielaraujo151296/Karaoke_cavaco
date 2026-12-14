@@ -925,8 +925,9 @@
       const start = b => {
         mirror.b = b;
         mirror.cli = connect(b, (topic, msg) => {
-          if (!topic.endsWith('/add')) return;
           let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
+          if (topic.endsWith('/chords')) { receiveChords(j); return; }
+          if (!topic.endsWith('/add')) return;
           if (!j || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
           if (!mirror.seen) mirror.seen = new Set();
           const id = j.n || j.url; if (mirror.seen.has(id)) return; mirror.seen.add(id);
@@ -935,6 +936,7 @@
           if (st === 'ok') {
             mirror.ok = true; mirror.songKey = ''; mirror.qKey = ''; mirror.lastPub = 0; mirrorStatus();
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/add', { qos: 1 });
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/chords', { qos: 1 });
           }
           else if (!mirror.ok && (st === 'err' || st === 'off') && b === 0 && !mirror.tries++) { try { mirror.cli.end(true); } catch (e) {} start(1); mirrorShow(); }
           else mirrorStatus(st);
@@ -952,22 +954,39 @@
   function mirrorShow() {
     const url = mirrorURL();
     let svg = '';
+    let prepSvg = '';
     try { const qr = window.qrcode(0, 'M'); qr.addData(url); qr.make(); svg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) {}
+    try { const qr = window.qrcode(0, 'M'); qr.addData(url + '&prep=1'); qr.make(); prepSvg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) {}
     modal(`<h3>Espelhar para a roda</h3><p>Quem ler o código (ou abrir o link) vê a letra acompanhando a música aberta aqui e pode pedir músicas para a fila. Vale para quantos celulares quiser.</p>
       <div class="qr">${svg}<code>${esc(url)}</code><small id="mr-st">Conectando…</small></div>
+      <details><summary>Celular preparador de acordes</summary><p>Num celular sobrando, longe da roda, abra este link no Chrome. Ele toca as músicas da fila que ainda não têm acordes, ouve e manda as cifras para cá.</p><div class="qr">${prepSvg}<code>${esc(url + '&prep=1')}</code></div><button class="ghost" data-a="copyp">Copiar link do preparador</button></details>
       <div class="acts"><button class="ghost" data-a="off">Parar de espelhar</button><button class="ghost" data-a="copy">Copiar link</button><button class="primary" data-a="x">Fechar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=copy]').onclick = async () => { try { await navigator.clipboard.writeText(url); toast('Link copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
         b.querySelector('[data-a=off]').onclick = () => { close(); mirrorStop(); };
+        b.querySelector('[data-a=copyp]').onclick = async () => { try { await navigator.clipboard.writeText(url + '&prep=1'); toast('Link do preparador copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
       });
     mirrorStatus();
+  }
+  // cifra pronta vinda do celular preparador
+  async function receiveChords(j) {
+    if (!j || !j.id || !Array.isArray(j.chords) || !j.chords.length) return;
+    const s = (song && song.id === j.id) ? song : await store.get(j.id).catch(() => null);
+    if (!s) return;
+    if (s.edited && s.chords.length) return; // não apaga correções feitas à mão
+    s.chords = j.chords.filter(c => typeof c.t === 'number' && typeof c.r === 'number').map(c => ({ t: c.t, r: c.r, q: C.QLIST.includes(c.q) ? c.q : '' }));
+    s.key = j.key || s.key; s.grid = j.grid || s.grid; if (!s.dur && j.dur) s.dur = j.dur;
+    if (s === song) { save(); renderSheet(); updateKey(); $('#s-sub').textContent = subText(); rvDirty = true; }
+    else { s.updated = Date.now(); await store.put(s); }
+    renderLib(); queueChanged();
+    toast('Acordes prontos: ' + (s.title || 'música da fila'), 4000);
   }
   async function pubQueue() {
     if (!mirror || !mirror.ok) return;
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
-    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '' }));
+    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: s.chords.length && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
     mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: song ? song.id : '', list }), { retain: true, qos: 1 });
   }
   function mirrorStop() { if (!mirror) return; try { mirror.cli.end(true); } catch (e) {} mirror = null; toast('Espelhamento parado.'); }
@@ -991,6 +1010,73 @@
     if (nowMs - mirror.lastPub > 1000 || playing !== mirror.lastP || Math.abs(expect - t) > 0.4) {
       mirror.lastPub = nowMs; mirror.lastT = t; mirror.lastP = playing;
       mirror.cli.publish(pre + 'clock', JSON.stringify({ id: song.id, t: Math.round(t * 100) / 100, p: playing ? 1 : 0, s: speed }), { retain: true, qos: 0 });
+    }
+  }
+
+  /* ---------- celular preparador ---------- */
+  async function preparerMode(code, b) {
+    document.querySelectorAll('.view').forEach(v => { v.hidden = true; });
+    const pv = $('#prepview'); pv.hidden = false;
+    pv.insertBefore($('#playerbox'), $('#pv-start'));
+    document.title = 'Preparador · Karaokê do cavaco';
+    const st = $('#pv-st'), log = $('#pv-log');
+    const say = (m) => { st.textContent = m; };
+    const addLog = (m) => { const li = document.createElement('li'); li.textContent = m; log.prepend(li); };
+    try { await mqttLib(); } catch (e) { say('Sem internet.'); return; }
+    const pre = 'kcavaco/v1/' + code + '/';
+    let Q = null, running = false, rate = 1;
+    const tried = new Set();
+    const cli = connect(b, (topic, msg) => {
+      if (topic !== pre + 'queue') return;
+      try { Q = JSON.parse(msg.toString()); } catch (e) { return; }
+      if (running && !song) loop();
+      if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
+    }, s => { if (s === 'ok') cli.subscribe(pre + 'queue', { qos: 1 }); else if (!running) say('Conectando…'); });
+    pv.querySelectorAll('[data-rate]').forEach(x => x.onclick = () => { rate = +x.dataset.rate; pv.querySelectorAll('[data-rate]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
+    let lock = null;
+    $('#pv-start').onclick = async () => {
+      if (running) { running = false; if (prep) prep.stop = true; $('#pv-start').textContent = 'Começar'; return; }
+      // libera o microfone com o toque (pedido do Chrome)
+      try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); } catch (e) { say('Sem permissão para o microfone.'); return; }
+      try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+      running = true; $('#pv-start').textContent = 'Parar'; loop();
+    };
+    async function loop() {
+      if (!running || song) return;
+      const item = Q && Q.list.find(x => !x.c && !tried.has(x.id) && x.id !== Q.cur);
+      if (!item) { say('Tudo pronto. Esperando novas músicas na fila…'); return; }
+      tried.add(item.id);
+      song = { id: item.id, src: item.src, vid: item.vid, title: item.t, frames: {}, onset: {}, chords: [], key: null, grid: null, tr: 0, simple: false, lyr: null, offset: 0, edited: false, dur: item.dur || 0, updated: Date.now() };
+      say('Ouvindo: ' + item.t);
+      prep = { rate, stop: false, err: false };
+      const box = $('#playerbox'); box.className = 'playerbox ' + song.src; box.innerHTML = '<div id="player"></div>';
+      try { player = await (song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)); } catch (e) { player = null; }
+      if (player) {
+        if (rate !== 1) player.setRate(rate);
+        player.seek(0);
+        await startListen(true);
+        let still = 0, last = -1;
+        while (listen && running && !prep.stop && !prep.err) {
+          await new Promise(r => setTimeout(r, 1000));
+          const t = player.getTime();
+          if (player.ended() || (song.dur && t >= song.dur - 0.8)) break;
+          still = Math.abs(t - last) < 0.05 ? still + 1 : 0; last = t;
+          if (still >= 6) player.play();
+          if (still >= 20) { prep.err = true; break; }
+          if (song.dur) say('Ouvindo: ' + item.t + ' · ' + Math.round(t / song.dur * 100) + '%');
+        }
+        stopListen();
+        player.pause();
+      } else prep.err = true;
+      const ok = !prep.err && song.chords.length > 2;
+      if (ok) {
+        cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur }), { qos: 1 });
+        addLog('Pronta: ' + item.t + ' (' + song.chords.length + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + ')');
+      } else addLog((prep.stop || !running ? 'Parada: ' : 'Não deu: ') + item.t);
+      if (player) { player.destroy(); player = null; }
+      song = null; prep = null;
+      if (running) setTimeout(loop, 800);
+      else { say('Parado.'); if (lock) { lock.release().catch(() => {}); lock = null; } }
     }
   }
 
@@ -1128,6 +1214,7 @@
   if (!qs0.get('sala')) { renderLib(); requestAnimationFrame(tick); }
   const qs = new URLSearchParams(location.search);
   const shared = [qs.get('url'), qs.get('text'), qs.get('title')].filter(Boolean).join(' ');
+  if (qs.get('sala') && qs.has('prep')) { preparerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
   if (qs.get('sala')) { singerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
   if (shared) {
     history.replaceState(null, '', location.pathname); $('#link').value = shared;
