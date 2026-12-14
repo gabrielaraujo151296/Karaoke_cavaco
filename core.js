@@ -238,6 +238,91 @@
       .replace(/\s+/g, ' ').replace(/\s*-\s*$/, '').trim();
   }
 
-  const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm };
+
+  // ---------- pulsação e compassos ----------
+  // onset: { índice (1/50 s) : força }. Devolve batidas (s), bpm e fase do 1º tempo.
+  function beatTrack(onset, chords) {
+    const keys = Object.keys(onset || {}).map(Number);
+    if (keys.length < 50 * 15) return null;
+    const n = Math.max(...keys) + 1, FS = 50;
+    const o = new Float32Array(n), has = new Uint8Array(n);
+    for (const k of keys) { o[k] = onset[k]; has[k] = 1; }
+    // tira a média local e normaliza
+    const w = 25; let acc = 0; const m = new Float32Array(n);
+    for (let i = 0; i < n; i++) { acc += o[i]; if (i >= w) acc -= o[i - w]; m[i] = acc / Math.min(i + 1, w); }
+    let s2 = 0, c = 0;
+    for (let i = 0; i < n; i++) { o[i] = has[i] ? Math.max(0, o[i] - m[i]) : 0; if (has[i]) { s2 += o[i] * o[i]; c++; } }
+    const sd = Math.sqrt(s2 / Math.max(1, c)) || 1;
+    for (let i = 0; i < n; i++) o[i] /= sd;
+    // autocorrelação 60–180 bpm, com preferência perto de 100
+    const ac = L => { let s = 0, k = 0; for (let i = 0; i + L < n; i++) if (has[i] && has[i + L]) { s += o[i] * o[i + L]; k++; } return k ? s / k : 0; };
+    let bestL = 0, bs = -1e9;
+    for (let L = Math.round(FS * 60 / 180); L <= Math.round(FS * 60 / 60); L++) {
+      const bpm = FS * 60 / L;
+      const wt = Math.exp(-0.5 * (Math.log2(bpm / 100) / 0.8) ** 2);
+      const sc = wt * (ac(L) + 0.5 * ac(2 * L) + 0.25 * ac(4 * L));
+      if (sc > bs) { bs = sc; bestL = L; }
+    }
+    if (!bestL) return null;
+    const P = bestL;
+    // programação dinâmica (rastreador de batidas de Ellis)
+    const score = new Float32Array(n), prev = new Int32Array(n).fill(-1), alpha = 60;
+    for (let i = 0; i < n; i++) {
+      let best = 0, bi = -1;
+      for (let j = i - 2 * P; j <= i - Math.round(P / 2); j++) {
+        if (j < 0) continue;
+        const v = score[j] - alpha * Math.log((i - j) / P) ** 2;
+        if (v > best || bi < 0) { best = v; bi = j; }
+      }
+      score[i] = o[i] + (bi >= 0 ? best : 0); prev[i] = bi;
+    }
+    let end = n - 1, be = -1e9;
+    for (let i = Math.max(0, n - P); i < n; i++) if (score[i] > be) { be = score[i]; end = i; }
+    const beats = [];
+    for (let i = end; i >= 0; i = prev[i]) { beats.push(i / FS); if (prev[i] < 0) break; }
+    beats.reverse();
+    // 1º tempo: as trocas de acorde caem mais no 1º (e no 3º) tempo do compasso
+    let ph = 0;
+    if (chords && chords.length > 2) {
+      const pos = new Array(4).fill(0);
+      for (const ch of chords) {
+        let bi = 0, bd = 1e9;
+        for (let i = 0; i < beats.length; i++) { const d = Math.abs(beats[i] - ch.t); if (d < bd) { bd = d; bi = i; } }
+        if (bd < 0.4 * P / FS) pos[bi % 4] += 1;
+      }
+      let bsc = -1;
+      for (let p = 0; p < 4; p++) { const sc = pos[p] + 0.45 * pos[(p + 2) % 4]; if (sc > bsc) { bsc = sc; ph = p; } }
+    }
+    return { beats: beats.map(b => Math.round(b * 1000) / 1000), bpm: Math.round(FS * 60 / P), ph };
+  }
+
+  // Compassos de 4 tempos com até 2 acordes cada (1º e 3º tempo)
+  function buildBars(chords, grid, dur) {
+    if (!grid || !grid.beats || grid.beats.length < 8) return null;
+    const B = grid.beats, P = (B[B.length - 1] - B[0]) / (B.length - 1);
+    // estende a grade até 0 e até o fim
+    const beats = B.slice();
+    while (beats[0] - P > -P * 0.5) beats.unshift(beats[0] - P);
+    const end = Math.max(dur || 0, B[B.length - 1]);
+    while (beats[beats.length - 1] + P < end + P * 4) beats.push(beats[beats.length - 1] + P);
+    const added = beats.indexOf(B[0]);
+    let start = (added + grid.ph) % 4; // índice da batida do 1º compasso completo
+    const at = t => { let k = -1; for (let i = 0; i < chords.length && chords[i].t <= t; i++) k = i; return k >= 0 ? chords[k] : null; };
+    const snap = t => { let bd = 1e9, bt = t; for (const b of beats) { const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } } return bd < P * 0.45 ? bt : t; };
+    const ch2 = chords.map(c => ({ t: snap(c.t), r: c.r, q: c.q }));
+    const atq = t => { let k = -1; for (let i = 0; i < ch2.length && ch2[i].t <= t + 0.02; i++) k = i; return k >= 0 ? ch2[k] : null; };
+    const bars = [];
+    const mk = (t0, t1) => {
+      const first = atq(t0);
+      const list = first ? [first] : [];
+      for (const c of ch2) if (c.t > t0 + 0.02 && c.t < t1 - 0.02) { const last = list[list.length - 1]; if (!last || last.r !== c.r || last.q !== c.q) list.push(c); }
+      return { t0, t1, ch: list.slice(0, 2).map(c => ({ r: c.r, q: c.q })) };
+    };
+    if (start > 0) bars.push(mk(Math.max(0, beats[0]), beats[start])); // anacruse
+    for (let i = start; i + 4 < beats.length; i += 4) bars.push(mk(beats[i], beats[i + 4]));
+    return { bars, beatDur: P, bpm: grid.bpm };
+  }
+
+  const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm, beatTrack, buildBars, at: null };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

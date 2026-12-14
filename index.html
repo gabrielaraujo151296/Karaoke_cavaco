@@ -22,9 +22,15 @@
       <input id="link" type="url" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…">
       <button type="button" id="b-paste" class="ghost">Colar</button>
     </div>
-    <button id="b-open" class="primary" type="submit">Abrir música</button>
+    <div class="row"><button id="b-open" class="primary grow" type="submit">Abrir música</button><button id="b-queue" class="ghost grow" type="button">Pôr na fila</button></div>
     <p class="hint">Dica: no app do YouTube ou do Spotify, use <b>Compartilhar</b> e escolha <b>Karaokê do cavaco</b> (depois de instalar o app na tela inicial).</p>
   </form>
+  <section id="q-sec">
+    <div class="qhead"><h2>Fila da roda</h2><span id="q-count"></span></div>
+    <ul id="queue" class="lib"></ul>
+    <div class="row qacts"><button id="q-prep" class="ghost grow">Preparar acordes</button><button id="q-roda" class="primary grow">Começar a roda</button></div>
+    <button id="q-mirror" class="ghost wide">Espelhar letra para o cantor</button>
+  </section>
   <section>
     <h2>Suas músicas</h2>
     <ul id="lib" class="lib"></ul>
@@ -50,23 +56,43 @@
     <button id="b-sync" class="chip">Sincronia</button>
     <button id="b-mark" class="chip">Marcar linhas</button>
     <button id="b-lyr" class="chip">Trocar letra</button>
+    <button id="b-addq" class="chip">Pôr na fila</button>
+    <button id="b-mirror" class="chip">Espelhar</button>
   </nav>
+  <div id="prepbar" class="banner" hidden></div>
   <div id="banner" class="banner" hidden></div>
   <section id="now" class="now">
     <div class="cur"><span class="lbl">Agora</span><b id="c-cur">—</b><span id="d-cur" class="dg"></span></div>
     <div class="nxt"><span class="lbl">Depois</span><b id="c-nxt">—</b><span id="d-nxt" class="dg"></span></div>
   </section>
   <section id="sheet" class="sheet" aria-live="off"></section>
+  <section id="rodaview" class="rv" hidden>
+    <div class="cover"><img id="rv-img" alt=""><div id="rv-ph" class="ph"></div></div>
+    <div class="rvhead"><b id="rv-label">Intro</b><span id="rv-key"></span></div>
+    <div id="rv-row" class="bars cur"></div>
+    <div id="rv-next" class="bars nxt"></div>
+    <div class="prox"><span>próximo</span><div><b id="rv-prox">—</b><span id="rv-dg" class="dg"></span></div></div>
+    <div id="rv-dots" class="dots"><i></i><i></i><i></i><i></i></div>
+    <p id="rv-hint" class="rvhint" hidden></p>
+  </section>
+  <button id="r-nextsong" class="primary nextsong" hidden></button>
   <div id="rodabar" class="rodabar" hidden>
     <button id="r-play" class="primary">Tocar</button>
     <span class="spd"><button id="r-slow" aria-label="Mais devagar">&#8722;</button><span id="r-speed">100%</span><button id="r-fast" aria-label="Mais rápido">+</button></span>
+    <button id="r-more" class="ghost">Mais</button>
     <button id="r-exit" class="ghost">Sair</button>
   </div>
+</main>
+
+<main id="singer" class="sing" hidden>
+  <header><b id="sg-title">Karaokê do cavaco</b><span id="sg-st">Conectando…</span></header>
+  <div id="sg-lines" class="sglines"><p class="sgwait">Esperando o cavaco abrir uma música…</p></div>
 </main>
 
 <div id="modal" class="modal" hidden><div class="box" role="dialog" aria-modal="true"></div></div>
 <div id="toast" class="toast" hidden></div>
 
+<script src="lib/qrcode.js"></script>
 <script src="core.js"></script>
 <script src="app.js"></script>
 </body>

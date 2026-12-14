@@ -1,5 +1,5 @@
-const V = 'kc-v2';
-const FILES = ['./', './index.html', './style.css', './core.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const V = 'kc-v3';
+const FILES = ['./', './index.html', './style.css', './core.js', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './lib/qrcode.js', './lib/mqtt.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {
