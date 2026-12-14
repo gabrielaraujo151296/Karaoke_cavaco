@@ -98,3 +98,8 @@ body.roda .dg svg{width:84px;height:110px}
 .toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:30;max-width:90vw;font-size:15px}
 .prev{display:flex;gap:10px;align-items:center;justify-content:center}
 .prev b{font-size:34px;color:var(--acc)}
+.extbar{background:var(--pan);border-radius:14px;padding:12px;display:grid;gap:10px}
+.extbar p{margin:0;font-size:15px}
+.extbar .row{align-items:center;flex-wrap:wrap}
+.extbar #x-time{margin-left:auto;font-size:20px;font-variant-numeric:tabular-nums}
+body.roda .extbar{display:none}

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#c8341a">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Karaokê do cavaco</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -36,6 +37,10 @@
     <div class="ttl"><h1 id="s-title">—</h1><p id="s-sub"></p></div>
   </header>
   <div id="playerbox" class="playerbox"><div id="player"></div></div>
+  <div id="extbar" class="extbar" hidden>
+    <p>Toque a música em outro aparelho (TV, PC, caixa de som) e aperte <b>Começar</b> junto com o play de lá.</p>
+    <div class="row"><button id="x-play" class="primary">Começar</button><button id="x-back" class="ghost">&#8722;1 s</button><button id="x-fwd" class="ghost">+1 s</button><b id="x-time">0:00</b></div>
+  </div>
   <nav class="chips" id="chips">
     <button id="b-listen" class="chip hot">Ouvir acordes</button>
     <span class="chip tom"><button id="b-down" aria-label="Descer meio tom">&#8722;</button><span>Tom <b id="s-key">?</b></span><button id="b-up" aria-label="Subir meio tom">+</button></span>

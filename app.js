@@ -72,8 +72,8 @@
       let w;
       const p = new YT.Player('player', {
         videoId: vid, width: '100%', height: '100%',
-        playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
-        events: { onReady: () => res(w), onStateChange: onMediaState, onError: () => toast('O YouTube não deixou tocar este vídeo aqui. Tente outro link da mesma música.', 6000) }
+        playerVars: { playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin, widget_referrer: location.href },
+        events: { onReady: () => res(w), onStateChange: onMediaState, onError: e => playerError(e.data) }
       });
       w = {
         kind: 'yt',
@@ -110,6 +110,47 @@
         });
       });
     });
+  }
+  function makeExt() {
+    const st = { base: 0, start: 0, run: false };
+    return {
+      kind: 'ext',
+      getTime: () => (st.run ? st.base + (performance.now() - st.start) / 1000 : st.base),
+      playing: () => st.run,
+      seek: t => { st.base = Math.max(0, t); st.start = performance.now(); },
+      play: () => { st.start = performance.now(); st.run = true; updExt(); },
+      pause: () => { st.base = st.base + (st.run ? (performance.now() - st.start) / 1000 : 0); st.run = false; updExt(); },
+      duration: () => song ? (song.dur || (song.lyr && song.lyr.dur) || 0) : 0,
+      meta: () => ({ title: '', author: '' }),
+      destroy: () => {}
+    };
+  }
+  function updExt() { if (player && player.kind === 'ext') $('#x-play').textContent = player.playing() ? 'Pausar' : (player.getTime() > 0 ? 'Continuar' : 'Começar'); }
+  function useExt() {
+    if (player) player.destroy();
+    player = makeExt();
+    song.ext = true; save();
+    $('#playerbox').hidden = true; $('#extbar').hidden = false; updExt();
+  }
+  const YT_ERR = {
+    2: 'o link do vídeo parece inválido',
+    5: 'o player do YouTube falhou neste celular',
+    100: 'o vídeo não existe mais ou é privado',
+    101: 'o dono do vídeo proibiu tocar fora do YouTube',
+    150: 'o dono do vídeo proibiu tocar fora do YouTube',
+    152: 'o dono do vídeo proibiu tocar fora do YouTube',
+    153: 'o YouTube recusou tocar dentro de outro app'
+  };
+  function playerError(code) {
+    if (!song || (player && player.kind === 'ext')) return;
+    const why = YT_ERR[code] || 'o YouTube recusou tocar (código ' + code + ')';
+    modal(`<h3>O vídeo não toca aqui</h3><p>Motivo: ${esc(why)} (código ${esc(code)}).</p>
+      <p>Você pode tocar a música em outro aparelho, ou no app do YouTube, enquanto o Karaokê do cavaco escuta pelo microfone. Ou pode colar outro link da mesma música: versões ao vivo, de áudio ou de canais menores costumam liberar.</p>
+      <div class="acts"><button class="ghost" data-a="back">Trocar o link</button><button class="primary" data-a="ext">Tocar em outro aparelho</button></div>`,
+      (b, close) => {
+        b.querySelector('[data-a=ext]').onclick = () => { close(); useExt(); };
+        b.querySelector('[data-a=back]').onclick = () => { close(); history.back(); };
+      });
   }
   function onMediaState() {
     if (song && !song.dur && player && player.duration() > 0) { song.dur = player.duration(); save(); maybeRepick(); }
@@ -164,6 +205,7 @@
     const lines = synced ? C.parseLRC(x.syncedLyrics) : String(x.plainLyrics || '').split(/\r?\n/).map(text => ({ t: null, text: text.trim() }));
     song.lyr = { id: x.id, name: x.trackName || '', artist: x.artistName || '', dur: x.duration || 0, synced, lines };
     song.offset = 0;
+    if (!song.dur && x.duration) song.dur = x.duration;
   }
   async function findLyrics(q, auto) {
     song.query = q;
@@ -214,10 +256,11 @@
     const box = $('#playerbox');
     box.className = 'playerbox ' + song.src;
     box.innerHTML = '<div id="player"></div>';
+    box.hidden = !!song.ext; $('#extbar').hidden = !song.ext;
     renderAll();
     history.pushState({ v: 'song' }, '', '#musica');
     // player
-    const pp = (song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)).then(pl => { player = pl; onMediaState(); return pl; })
+    const pp = (song.ext ? Promise.resolve(makeExt()) : song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)).then(pl => { if (!player || player.kind !== 'ext') player = pl; onMediaState(); updExt(); return pl; })
       .catch(() => { toast('Não consegui carregar o player. Confira a internet.', 5000); return null; });
     // título e letra
     if (!song.title || (!song.lyr && fresh)) {
@@ -364,6 +407,7 @@
       }
     }
     if (mode === 'mark') updateMarkBanner();
+    if (player && player.kind === 'ext') { const s = fmt(t); if ($('#x-time').textContent !== s) $('#x-time').textContent = s; }
   }
   ['touchmove', 'wheel'].forEach(ev => window.addEventListener(ev, () => { userScrollAt = Date.now(); }, { passive: true }));
 
@@ -397,8 +441,8 @@
     }, 100);
     $('#b-listen').classList.add('rec');
     updateListenBtn();
-    if (!player.playing()) player.play();
-    toast('Ouvindo. Volume alto e celular perto do som. Toque de novo para parar.', 5000);
+    if (!player.playing() && player.kind !== 'ext') player.play();
+    if (player.kind === 'ext' && !player.playing()) toast('Dê o play no outro aparelho e aperte Começar.', 5000); else toast('Ouvindo. Volume alto e celular perto do som. Toque de novo para parar.', 5000);
   }
   function stopListen() {
     if (!listen) return;
@@ -630,6 +674,9 @@
   $('#b-lyr').addEventListener('click', pickLyrics);
   $('#b-roda').addEventListener('click', enterRoda);
   $('#r-play').addEventListener('click', rodaToggle);
+  $('#x-play').addEventListener('click', () => { if (!player) return; player.playing() ? player.pause() : player.play(); });
+  $('#x-back').addEventListener('click', () => { if (player) { player.seek(player.getTime() - 1); lastLine = -2; } });
+  $('#x-fwd').addEventListener('click', () => { if (player) { player.seek(player.getTime() + 1); lastLine = -2; } });
   $('#r-slow').addEventListener('click', () => rodaSpeed(-0.05));
   $('#r-fast').addEventListener('click', () => rodaSpeed(0.05));
   $('#r-exit').addEventListener('click', exitRoda);
@@ -641,5 +688,5 @@
   const qs = new URLSearchParams(location.search);
   const shared = [qs.get('url'), qs.get('text'), qs.get('title')].filter(Boolean).join(' ');
   if (shared) { history.replaceState(null, '', location.pathname); $('#link').value = shared; openLink(shared); }
-  if (qs.has('demo')) window.__demo = s => openSong(s, false);
+  if (qs.has('demo')) { window.__demo = s => openSong(s, false); window.__err = playerError; }
 })();
