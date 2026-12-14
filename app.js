@@ -1,4 +1,4 @@
-/* Karaokê do cavaco — interface */
+/* Karaokê Ojuara — interface */
 (function () {
   'use strict';
   const C = window.Core;
@@ -163,7 +163,7 @@
     if (prep) { prep.err = true; return; }
     const why = YT_ERR[code] || 'o YouTube recusou tocar (código ' + code + ')';
     modal(`<h3>O vídeo não toca aqui</h3><p>Motivo: ${esc(why)} (código ${esc(code)}).</p>
-      <p>Você pode tocar a música em outro aparelho, ou no app do YouTube, enquanto o Karaokê do cavaco escuta pelo microfone. Ou pode colar outro link da mesma música: versões ao vivo, de áudio ou de canais menores costumam liberar.</p>
+      <p>Você pode tocar a música em outro aparelho, ou no app do YouTube, enquanto o Karaokê Ojuara escuta pelo microfone. Ou pode colar outro link da mesma música: versões ao vivo, de áudio ou de canais menores costumam liberar.</p>
       <div class="acts"><button class="ghost" data-a="back">Trocar o link</button><button class="primary" data-a="ext">Tocar em outro aparelho</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=ext]').onclick = () => { close(); useExt(); };
@@ -1186,7 +1186,7 @@
     document.querySelectorAll('.view').forEach(v => { v.hidden = true; });
     const pv = $('#prepview'); pv.hidden = false;
     pv.insertBefore($('#playerbox'), $('#pv-start'));
-    document.title = 'Preparador · Karaokê do cavaco';
+    document.title = 'Preparador · Karaokê Ojuara';
     const st = $('#pv-st'), log = $('#pv-log');
     const say = (m) => { st.textContent = m; };
     const addLog = (m) => { const li = document.createElement('li'); li.textContent = m; log.prepend(li); };
@@ -1253,7 +1253,7 @@
   async function singerMode(code, b) {
     document.querySelectorAll('.view').forEach(v => { v.hidden = true; });
     $('#singer').hidden = false;
-    document.title = 'Letra · Karaokê do cavaco';
+    document.title = 'Letra · Karaokê Ojuara';
     const st = $('#sg-st');
     let S = null, clk = null, li = -2, Q = null, cli = null;
     const pre = 'kcavaco/v1/' + code + '/';
