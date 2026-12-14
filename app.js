@@ -1128,11 +1128,13 @@
     modal(`<h3>Espelhar para a roda</h3><p>Quem ler o código (ou abrir o link) vê a letra acompanhando a música aberta aqui e pode pedir músicas para a fila. Vale para quantos celulares quiser.</p>
       <div class="qr">${svg}<code>${esc(url)}</code><small id="mr-st">Conectando…</small></div>
       <details><summary>Celular preparador de acordes</summary><p>Num celular sobrando, longe da roda, abra este link no Chrome. Ele toca as músicas da fila que ainda não têm acordes, ouve e manda as cifras para cá.</p><div class="qr">${prepSvg}<code>${esc(url + '&prep=1')}</code></div><button class="ghost" data-a="copyp">Copiar link do preparador</button></details>
-      <div class="acts"><button class="ghost" data-a="off">Parar de espelhar</button><button class="ghost" data-a="copy">Copiar link</button><button class="primary" data-a="x">Fechar</button></div>`,
+      <button class="primary wide" data-a="share">Compartilhar QR code</button>
+      <div class="acts"><button class="ghost" data-a="off">Parar de espelhar</button><button class="ghost" data-a="copy">Copiar link</button><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=copy]').onclick = async () => { try { await navigator.clipboard.writeText(url); toast('Link copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
         b.querySelector('[data-a=off]').onclick = () => { close(); mirrorStop(); };
+        b.querySelector('[data-a=share]').onclick = () => shareQR(url);
         b.querySelector('[data-a=copyp]').onclick = async () => { try { await navigator.clipboard.writeText(url + '&prep=1'); toast('Link do preparador copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
       });
     mirrorStatus();
@@ -1156,6 +1158,40 @@
     const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
     const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: s.chords.length && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
     mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: song ? song.id : '', list }), { retain: true, qos: 1 });
+  }
+  // imagem com a logo, o QR code e o link, para mandar no grupo da roda
+  async function qrImage(url) {
+    const W = 1080, H = 1350, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#e3e5cf'; g.fillRect(0, 0, W, H);
+    const logo = await new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = 'logo.jpg'; });
+    if (logo) { g.save(); g.beginPath(); g.arc(W / 2, 170, 120, 0, Math.PI * 2); g.clip(); g.drawImage(logo, W / 2 - 120, 50, 240, 240); g.restore(); }
+    g.fillStyle = '#17110c'; g.textAlign = 'center';
+    g.font = '800 64px system-ui, sans-serif'; g.fillText('Karaokê Ojuara', W / 2, 370);
+    g.font = '500 36px system-ui, sans-serif'; g.fillStyle = '#4a4238';
+    g.fillText('Aponte a câmera para ler a letra', W / 2, 430);
+    g.fillText('e pedir músicas para a roda', W / 2, 476);
+    const qr = window.qrcode(0, 'M'); qr.addData(url); qr.make();
+    const n = qr.getModuleCount(), size = 700, cell = Math.floor(size / (n + 4)), qs = cell * (n + 4), x0 = Math.round((W - qs) / 2), y0 = 530;
+    g.fillStyle = '#ffffff'; g.beginPath(); g.roundRect ? g.roundRect(x0 - 10, y0 - 10, qs + 20, qs + 20, 28) : g.rect(x0 - 10, y0 - 10, qs + 20, qs + 20); g.fill();
+    g.fillStyle = '#17110c';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(x0 + (c + 2) * cell, y0 + (r + 2) * cell, cell, cell);
+    g.font = '500 30px system-ui, sans-serif'; g.fillStyle = '#4a4238';
+    g.fillText(url.replace(/^https?:\/\//, ''), W / 2, y0 + qs + 80);
+    return new Promise(r => cv.toBlob(r, 'image/png'));
+  }
+  async function shareQR(url) {
+    let blob;
+    try { blob = await qrImage(url); } catch (e) { toast('Não consegui montar a imagem.'); return; }
+    const file = new File([blob], 'karaoke-ojuara-qr.png', { type: 'image/png' });
+    const data = { files: [file], title: 'Karaokê Ojuara', text: 'Letra da roda e pedidos de música: ' + url };
+    try {
+      if (navigator.canShare && navigator.canShare(data)) { await navigator.share(data); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    // sem compartilhar arquivo: baixa a imagem
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'karaoke-ojuara-qr.png';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Imagem do QR code salva nos downloads.');
   }
   function mirrorStop() { if (!mirror) return; try { mirror.cli.end(true); } catch (e) {} mirror = null; toast('Espelhamento parado.'); }
   function mirrorTick(t) {
