@@ -183,3 +183,7 @@ details .qr{margin:8px 0}
 .topacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}
 .topacts button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
 .topacts .wide{margin-top:0}
+.topacts button{height:54px;min-height:54px;font-weight:700;font-size:16px;border:1.5px solid color-mix(in srgb,var(--ink) 28%,transparent);box-shadow:0 2px 6px rgb(0 0 0/.14);border-radius:14px}
+.topacts .ghost{background:var(--pan)}
+.topacts .primary{border-color:transparent}
+.topacts button:active{transform:translateY(1px);box-shadow:0 1px 2px rgb(0 0 0/.14)}
