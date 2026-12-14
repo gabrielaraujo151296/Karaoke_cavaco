@@ -296,33 +296,45 @@
     return { beats: beats.map(b => Math.round(b * 1000) / 1000), bpm: Math.round(FS * 60 / P), ph };
   }
 
-  // Compassos de 4 tempos com até 2 acordes cada (1º e 3º tempo)
-  function buildBars(chords, grid, dur) {
+  // Compassos com até 2 acordes cada. opt: { bpb: tempos por compasso, shift: ajuste manual em tempos }
+  function buildBars(chords, grid, dur, opt) {
     if (!grid || !grid.beats || grid.beats.length < 8) return null;
+    opt = opt || {};
+    const bpb = opt.bpb === 2 ? 2 : 4;
     const B = grid.beats, P = (B[B.length - 1] - B[0]) / (B.length - 1);
-    // estende a grade até 0 e até o fim
     const beats = B.slice();
     while (beats[0] - P > -P * 0.5) beats.unshift(beats[0] - P);
     const end = Math.max(dur || 0, B[B.length - 1]);
-    while (beats[beats.length - 1] + P < end + P * 4) beats.push(beats[beats.length - 1] + P);
-    const added = beats.indexOf(B[0]);
-    let start = (added + grid.ph) % 4; // índice da batida do 1º compasso completo
-    const at = t => { let k = -1; for (let i = 0; i < chords.length && chords[i].t <= t; i++) k = i; return k >= 0 ? chords[k] : null; };
-    const snap = t => { let bd = 1e9, bt = t; for (const b of beats) { const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } } return bd < P * 0.45 ? bt : t; };
-    const ch2 = chords.map(c => ({ t: snap(c.t), r: c.r, q: c.q }));
+    while (beats[beats.length - 1] + P < end + P * bpb) beats.push(beats[beats.length - 1] + P);
+    // o acorde é percebido um pouco depois da troca real: compensa antes de encaixar na batida
+    const LAG = Math.min(0.25, P * 0.35);
+    const snap = t => { t -= LAG; let bd = 1e9, bt = t; for (const b of beats) { const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } } return bd < P * 0.5 ? bt : t; };
+    const ch2 = chords.map(c => ({ t: Math.max(0, snap(c.t)), r: c.r, q: c.q }));
     const atq = t => { let k = -1; for (let i = 0; i < ch2.length && ch2[i].t <= t + 0.02; i++) k = i; return k >= 0 ? ch2[k] : null; };
-    const bars = [];
+    const same = (a, b) => a && b && a.r === b.r && a.q === b.q;
     const mk = (t0, t1) => {
       const first = atq(t0);
       const list = first ? [first] : [];
-      for (const c of ch2) if (c.t > t0 + 0.02 && c.t < t1 - 0.02) { const last = list[list.length - 1]; if (!last || last.r !== c.r || last.q !== c.q) list.push(c); }
-      return { t0, t1, ch: list.slice(0, 2).map(c => ({ r: c.r, q: c.q })) };
+      for (const c of ch2) if (c.t > t0 + 0.02 && c.t < t1 - 0.02) { if (!same(list[list.length - 1], c)) list.push(c); }
+      return { t0, t1, ch: list.slice(0, 2).map(c => ({ r: c.r, q: c.q })), n: list.filter(c => c.r >= 0).length };
     };
-    if (start > 0) bars.push(mk(Math.max(0, beats[0]), beats[start])); // anacruse
-    for (let i = start; i + 4 < beats.length; i += 4) bars.push(mk(beats[i], beats[i + 4]));
-    return { bars, beatDur: P, bpm: grid.bpm };
+    const build = ph => {
+      const bars = [];
+      if (ph > 0) bars.push(mk(Math.max(0, beats[0]), beats[ph]));
+      for (let i = ph; i + bpb < beats.length; i += bpb) bars.push(mk(beats[i], beats[i + bpb]));
+      return bars;
+    };
+    // escolhe onde começa o compasso: a fase que menos corta acordes no meio
+    let best = null, bestPh = 0, bestSc = 1e9;
+    for (let ph = 0; ph < bpb; ph++) {
+      const bars = build(ph);
+      let sc = 0; for (const b of bars) if (b.n > 1) sc += b.n - 1;
+      if (sc < bestSc - 0.5) { bestSc = sc; best = bars; bestPh = ph; }
+    }
+    let ph = bestPh;
+    if (opt.shift) { ph = ((bestPh + opt.shift) % bpb + bpb) % bpb; best = build(ph); }
+    return { bars: best, beatDur: P, bpm: grid.bpm, bpb, ph };
   }
-
   const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm, beatTrack, buildBars, at: null };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

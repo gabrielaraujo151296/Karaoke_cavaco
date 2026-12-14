@@ -767,7 +767,8 @@
   function buildRV() {
     rvDirty = false; rvBar = rvRow = -2; rvProx = rvLabel = '#';
     const chords = song.chords.filter(c => c.r >= 0);
-    let B = song.grid && chords.length ? C.buildBars(song.chords, song.grid, songEnd()) : null;
+    const adj = song.barAdj || {};
+    let B = song.grid && chords.length ? C.buildBars(song.chords, song.grid, songEnd(), { bpb: adj.bpb || 4, shift: adj.shift || 0 }) : null;
     let bars, beatsOk = !!B;
     if (B) {
       bars = B.bars;
@@ -775,7 +776,8 @@
     } else {
       bars = chords.map((c, i) => ({ t0: c.t, t1: i + 1 < chords.length ? chords[i + 1].t : c.t + 4, ch: [c] }));
     }
-    rv = { bars, beatsOk, beatDur: B ? B.beatDur : 0 };
+    rv = { bars, beatsOk, beatDur: B ? B.beatDur : 0, bpb: B ? B.bpb : 4 };
+    $('#rv-dots').innerHTML = '<i></i>'.repeat(rv.bpb); rvBeat = -1;
     const img = $('#rv-img'), ph = $('#rv-ph');
     ph.textContent = song.title || '';
     if (song.cover) { img.hidden = false; ph.hidden = true; img.onerror = () => { img.hidden = true; ph.hidden = false; }; if (img.getAttribute('src') !== song.cover) img.src = song.cover; }
@@ -832,7 +834,7 @@
     const pg = document.querySelector('#rv-row .pg');
     if (b && pg) pg.style.width = 'calc(' + Math.min(100, Math.max(0, (t - b.t0) / (b.t1 - b.t0) * 100)) + '% - 16px)';
     if (rv.beatsOk && b) {
-      const beat = Math.min(3, Math.max(0, Math.floor((t - b.t0) / rv.beatDur)));
+      const beat = Math.min(rv.bpb - 1, Math.max(0, Math.floor((t - b.t0) / rv.beatDur)));
       if (beat !== rvBeat) { rvBeat = beat; document.querySelectorAll('#rv-dots i').forEach((d, k) => d.classList.toggle('on', k === beat)); }
     }
     // rótulo: linha da letra
@@ -866,6 +868,7 @@
     modal(`<h3>Modo roda</h3>
       <div class="res">
         <button data-a="view">${rodaGrid ? 'Ver a letra com cifra' : 'Ver a grade de compassos'}</button>
+        ${rv && rv.beatsOk ? '<button data-a="bars">Ajustar compasso</button>' : ''}
         <button data-a="mirror">Espelhar letra para o cantor</button>
         ${q.length ? `<button data-a="queue">Fila (${q.length} músicas)</button><button data-a="shuf">Embaralhar a fila</button>` : ''}
         ${qi >= 0 && qi + 1 < q.length ? '<button data-a="next">Pular para a próxima da fila</button>' : ''}
@@ -874,9 +877,28 @@
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=view]').onclick = () => { close(); rodaGrid = !rodaGrid; document.body.classList.toggle('gridv', rodaGrid); $('#rodaview').hidden = !rodaGrid; rvDirty = true; lastLine = -2; lastCur = lastNxt = '#'; };
         b.querySelector('[data-a=mirror]').onclick = () => { close(); mirrorStart(); };
+        const ba = b.querySelector('[data-a=bars]'); if (ba) ba.onclick = () => { close(); barAdjust(); };
         const qb = b.querySelector('[data-a=queue]'); if (qb) qb.onclick = () => { close(); queuePicker(); };
         const sb = b.querySelector('[data-a=shuf]'); if (sb) sb.onclick = () => { close(); shuffleQueue(); };
         const nb = b.querySelector('[data-a=next]'); if (nb) nb.onclick = () => { close(); nextInQueue(); };
+      });
+  }
+  function barAdjust() {
+    const adj = song.barAdj || (song.barAdj = { shift: 0, bpb: 4 });
+    const apply = () => { rvDirty = true; save(); };
+    modal(`<h3>Ajustar compasso</h3><p>Se os quadros mostram dois acordes onde devia ter um, o compasso está começando no lugar errado: mude o início até cada acorde cair inteiro no seu quadro. Vale só para esta música.</p>
+      <div class="res">
+        <button data-a="back">Começar o compasso 1 tempo antes</button>
+        <button data-a="fwd">Começar o compasso 1 tempo depois</button>
+        <button data-a="bpb">${(adj.bpb || 4) === 4 ? 'Usar compasso de 2 tempos' : 'Usar compasso de 4 tempos'}</button>
+        <button data-a="reset">Voltar ao automático</button>
+      </div><div class="acts"><button class="primary" data-a="x">Pronto</button></div>`,
+      (b, close) => {
+        b.querySelector('[data-a=x]').onclick = close;
+        b.querySelector('[data-a=back]').onclick = () => { adj.shift = (adj.shift || 0) - 1; apply(); };
+        b.querySelector('[data-a=fwd]').onclick = () => { adj.shift = (adj.shift || 0) + 1; apply(); };
+        b.querySelector('[data-a=bpb]').onclick = e => { adj.bpb = (adj.bpb || 4) === 4 ? 2 : 4; adj.shift = 0; e.target.textContent = adj.bpb === 4 ? 'Usar compasso de 2 tempos' : 'Usar compasso de 4 tempos'; apply(); };
+        b.querySelector('[data-a=reset]').onclick = () => { song.barAdj = { shift: 0, bpb: 4 }; close(); apply(); };
       });
   }
   async function queuePicker() {
