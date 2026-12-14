@@ -1,0 +1,243 @@
+/* Núcleo: acordes, croma, decodificação, tom, digitações do cavaco (D G B D), LRC */
+(function (root) {
+  'use strict';
+  const SH = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const FL = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const QUAL = { '': [0, 4, 7], 'm': [0, 3, 7], '7': [0, 4, 7, 10], 'm7': [0, 3, 7, 10], 'dim': [0, 3, 6] };
+  const QPRIOR = { '': 1, 'm': 1, '7': 0.975, 'm7': 0.96, 'dim': 0.9 };
+  const QLIST = Object.keys(QUAL);
+  const TUNING = [50, 55, 59, 62]; // D3 G3 B3 D4 (4ª → 1ª corda)
+
+  const mod = (a, n) => ((a % n) + n) % n;
+  function norm(v) { let s = 0; for (const x of v) s += x * x; s = Math.sqrt(s) || 1; return v.map(x => x / s); }
+  function dot(a, b) { let s = 0; for (let i = 0; i < 12; i++) s += a[i] * b[i]; return s; }
+
+  // Tons com bemol (maior): F Bb Eb Ab Db Gb
+  const FLAT_KEYS = new Set([5, 10, 3, 8, 1, 6]);
+  function useFlats(key, transpose) {
+    if (!key) return false;
+    const r = mod(key.r + (transpose || 0) + (key.minor ? 3 : 0), 12);
+    return FLAT_KEYS.has(r);
+  }
+  function noteName(r, flats) { return (flats ? FL : SH)[mod(r, 12)]; }
+  function chordName(c, transpose, flats, simple) {
+    if (!c || c.r < 0) return '';
+    let q = c.q;
+    if (simple) q = q === '7' ? '' : q === 'm7' ? 'm' : q;
+    return noteName(c.r + (transpose || 0), flats) + (q === 'dim' ? '°' : q);
+  }
+  function keyName(key, transpose, flats) {
+    if (!key) return '?';
+    return noteName(key.r + (transpose || 0), flats) + (key.minor ? 'm' : '');
+  }
+
+  // Modelo de acorde com harmônicos (3º harmônico = quinta, 5º = terça maior)
+  function template(r, q) {
+    const t = new Array(12).fill(0);
+    for (const iv of QUAL[q]) { const p = (r + iv) % 12; t[p] += 1; t[(p + 7) % 12] += 0.3; t[(p + 4) % 12] += 0.12; }
+    return norm(t);
+  }
+  const STATES = [];
+  for (let r = 0; r < 12; r++) for (const q of QLIST) STATES.push({ r, q, tpl: template(r, q), prior: QPRIOR[q] });
+
+  // Croma a partir do espectro em dB (AnalyserNode.getFloatFrequencyData)
+  function chromaFromSpectrum(db, sampleRate, fftSize) {
+    const binHz = sampleRate / fftSize;
+    const notes = new Float32Array(128);
+    const k0 = Math.max(1, Math.ceil(70 / binHz)), k1 = Math.min(db.length - 1, Math.floor(2100 / binHz));
+    let energy = 0;
+    for (let k = k0; k <= k1; k++) {
+      const a = Math.pow(10, db[k] / 20);
+      energy += a * a;
+      const m = 69 + 12 * Math.log2((k * binHz) / 440);
+      const n = Math.round(m), d = Math.abs(m - n);
+      if (d > 0.4) continue;
+      const v = a * Math.cos((d / 0.4) * Math.PI / 2);
+      if (v > notes[n]) notes[n] = v; // pico por semitom (independe da densidade de bins)
+    }
+    // tira o piso de ruído (mediana) e soma por classe de altura
+    const lo = Math.round(69 + 12 * Math.log2(70 / 440)), hi = Math.round(69 + 12 * Math.log2(2100 / 440));
+    const vals = []; for (let n = lo; n <= hi; n++) vals.push(notes[n]);
+    vals.sort((a, b) => a - b);
+    const floor = vals[Math.floor(vals.length / 2)] || 0;
+    const c = new Array(12).fill(0);
+    for (let n = lo; n <= hi; n++) {
+      const v = notes[n] - floor * 1.2;
+      if (v > 0) c[n % 12] += Math.sqrt(v);
+    }
+    return { c: norm(c), e: Math.sqrt(energy) };
+  }
+
+  // Krumhansl-Schmuckler
+  const KMAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+  const KMIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+  function corr(a, b) {
+    const ma = a.reduce((s, x) => s + x, 0) / 12, mb = b.reduce((s, x) => s + x, 0) / 12;
+    let n = 0, da = 0, db = 0;
+    for (let i = 0; i < 12; i++) { n += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) ** 2; db += (b[i] - mb) ** 2; }
+    return n / (Math.sqrt(da * db) || 1);
+  }
+  function estimateKey(chroma) {
+    let best = { r: 0, minor: false, s: -2 };
+    for (let r = 0; r < 12; r++) {
+      const rot = i => chroma[(i + r) % 12];
+      const v = Array.from({ length: 12 }, (_, i) => rot(i));
+      const sM = corr(v, KMAJ), sm = corr(v, KMIN);
+      if (sM > best.s) best = { r, minor: false, s: sM };
+      if (sm > best.s) best = { r, minor: true, s: sm };
+    }
+    return { r: best.r, minor: best.minor };
+  }
+  // acordes "esperados" num tom maior (inclui dominantes secundárias, comuns no samba)
+  function diatonicSet(key) {
+    const I = key.minor ? mod(key.r + 3, 12) : key.r;
+    const set = new Set();
+    const add = (iv, q) => set.add(mod(I + iv, 12) + q);
+    add(0, ''); add(2, 'm'); add(4, 'm'); add(5, ''); add(7, ''); add(9, 'm'); add(11, 'dim');
+    add(2, 'm7'); add(4, 'm7'); add(9, 'm7'); add(7, '7');
+    add(9, '7'); add(11, '7'); add(0, '7'); add(2, '7'); add(4, '7'); // V7/ii V7/iii V7/IV V7/V V7/vi
+    add(5, 'm'); add(11, 'm7'); // iv emprestado, iiø aproximado
+    return set;
+  }
+
+  // Decodificação tipo Viterbi sobre os quadros {t, c, e}
+  function decode(frames, opt) {
+    opt = Object.assign({ beta: 22, switchCost: 4.5, minDur: 0.6, bonus: 0.025 }, opt || {});
+    frames = frames.filter(f => f && f.c).sort((a, b) => a.t - b.t);
+    if (!frames.length) return { chords: [], key: null };
+    const es = frames.map(f => f.e).sort((a, b) => a - b);
+    const eMed = es[Math.floor(es.length / 2)] || 0;
+    const voiced = frames.map(f => f.e > eMed * 0.12);
+    const sum = new Array(12).fill(0);
+    frames.forEach((f, i) => { if (voiced[i]) for (let k = 0; k < 12; k++) sum[k] += f.c[k]; });
+    const key = estimateKey(sum);
+    const dia = diatonicSet(key);
+    const S = STATES.length, NS = S; // índice S = sem acorde
+    const T = frames.length;
+    const back = new Array(T);
+    let prev = new Float64Array(S + 1);
+    const em = (i, s) => {
+      if (s === NS) return voiced[i] ? 0.25 * opt.beta : 1.0 * opt.beta;
+      if (!voiced[i]) return 0;
+      const st = STATES[s];
+      let sc = dot(frames[i].c, st.tpl) * st.prior;
+      if (dia.has(st.r + st.q)) sc += opt.bonus;
+      return sc * opt.beta;
+    };
+    for (let s = 0; s <= S; s++) prev[s] = em(0, s);
+    for (let i = 1; i < T; i++) {
+      let bi = 0; for (let s = 1; s <= S; s++) if (prev[s] > prev[bi]) bi = s;
+      const gap = frames[i].t - frames[i - 1].t;
+      const sw = gap > 1.5 ? 0 : opt.switchCost; // salto na reprodução: sem custo de troca
+      const cur = new Float64Array(S + 1), bk = new Int16Array(S + 1);
+      for (let s = 0; s <= S; s++) {
+        const stay = prev[s], move = prev[bi] - sw;
+        if (stay >= move) { cur[s] = stay; bk[s] = s; } else { cur[s] = move; bk[s] = bi; }
+        cur[s] += em(i, s);
+      }
+      back[i] = bk; prev = cur;
+    }
+    let s = 0; for (let k = 1; k <= S; k++) if (prev[k] > prev[s]) s = k;
+    const path = new Array(T); path[T - 1] = s;
+    for (let i = T - 1; i > 0; i--) { s = back[i][s]; path[i - 1] = s; }
+    // segmentos
+    let segs = [];
+    for (let i = 0; i < T; i++) {
+      const st = path[i] === NS ? { r: -1, q: '' } : STATES[path[i]];
+      const last = segs[segs.length - 1];
+      if (last && last.r === st.r && last.q === st.q && frames[i].t - last.end < 1.5) last.end = frames[i].t + 0.1;
+      else segs.push({ t: frames[i].t, end: frames[i].t + 0.1, r: st.r, q: st.q });
+    }
+    // remove segmentos curtos
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < segs.length; i++) {
+        if (segs[i].end - segs[i].t < opt.minDur && segs.length > 1) {
+          const j = i > 0 ? i - 1 : i + 1;
+          if (j < i) segs[j].end = segs[i].end; else segs[j].t = segs[i].t;
+          segs.splice(i, 1); changed = true; break;
+        }
+      }
+      for (let i = 1; i < segs.length; i++) {
+        if (segs[i].r === segs[i - 1].r && segs[i].q === segs[i - 1].q) { segs[i - 1].end = segs[i].end; segs.splice(i, 1); changed = true; break; }
+      }
+    }
+    const chords = segs.map(g => ({ t: Math.round(g.t * 10) / 10, r: g.r, q: g.q }));
+    return { chords, key };
+  }
+
+  // Acorde instantâneo (para mostrar ao vivo enquanto escuta)
+  function quickChord(cs) {
+    if (!cs.length) return null;
+    const c = new Array(12).fill(0);
+    cs.forEach(x => { for (let k = 0; k < 12; k++) c[k] += x[k]; });
+    const v = norm(c);
+    let best = null, bs = -1;
+    for (const st of STATES) { const s = dot(v, st.tpl) * st.prior; if (s > bs) { bs = s; best = st; } }
+    return { r: best.r, q: best.q };
+  }
+
+  // Digitações no cavaquinho (D G B D), geradas para qualquer acorde
+  const VCACHE = {};
+  function voicing(r, q) {
+    const id = r + q; if (VCACHE[id]) return VCACHE[id];
+    const ivs = QUAL[q];
+    const tones = ivs.map(i => (r + i) % 12);
+    const need = q === 'dim' ? tones : q.endsWith('7') ? [tones[0], tones[1], tones[3]] : tones;
+    let best = null, bs = 1e9;
+    for (let base = 1; base <= 10; base++) {
+      const opts = TUNING.map(o => {
+        const a = [];
+        for (let f = 0; f <= base + 3; f++) {
+          if (f > 0 && f < base) continue;
+          if (tones.includes((o + f) % 12)) a.push(f);
+        }
+        return a;
+      });
+      for (const a of opts[0]) for (const b of opts[1]) for (const c of opts[2]) for (const d of opts[3]) {
+        const fr = [a, b, c, d];
+        const pcs = fr.map((f, i) => (TUNING[i] + f) % 12);
+        let ok = need.every(n => pcs.includes(n));
+        let rootless = false;
+        if (!ok && q === '7') { ok = [tones[1], tones[2], tones[3]].every(n => pcs.includes(n)); rootless = ok; }
+        if (!ok) continue;
+        const pressed = fr.filter(f => f > 0);
+        const mx = pressed.length ? Math.max(...pressed) : 0, mn = pressed.length ? Math.min(...pressed) : 0;
+        if (mx - mn > 3) continue;
+        let sc = mx + (mx - mn) * 0.6 + (pcs[0] === r ? 0 : 0.8) + (rootless ? 2.5 : 0);
+        const fingers = new Set(pressed).size === 1 && pressed.length > 2 ? 1 : pressed.length;
+        sc += fingers * 0.15;
+        if (fr.includes(0) && mx >= 4) sc += 1.5;
+        if (sc < bs) { bs = sc; best = fr; }
+      }
+    }
+    VCACHE[id] = best;
+    return best;
+  }
+
+  // LRC: "[mm:ss.xx] texto"
+  function parseLRC(txt) {
+    const out = [];
+    for (const raw of String(txt || '').split(/\r?\n/)) {
+      const tags = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+      if (!tags.length) continue;
+      const text = raw.replace(/\[[^\]]*\]/g, '').trim();
+      for (const m of tags) out.push({ t: +m[1] * 60 + +m[2], text });
+    }
+    return out.sort((a, b) => a.t - b.t);
+  }
+
+  function cleanTitle(s) {
+    return String(s || '')
+      .replace(/\(.*?\)|\[.*?\]|【.*?】/g, ' ')
+      .replace(/[|｜].*$/, ' ')
+      .replace(/\b(official|oficial|clipe|music video|v[ií]deo ?clipe|v[ií]deo|lyrics?|letra|ao vivo|live|[aá]udio|hd|4k|visualizer|dvd)\b/gi, ' ')
+      .replace(/\s+(ft\.?|feat\.?|part\.?|participa[cç][aã]o)\s.*$/i, ' ')
+      .replace(/["“”]/g, '')
+      .replace(/\s+/g, ' ').replace(/\s*-\s*$/, '').trim();
+  }
+
+  const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
+})(typeof self !== 'undefined' ? self : this);
