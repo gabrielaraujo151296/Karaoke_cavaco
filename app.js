@@ -739,6 +739,7 @@
 
   /* ---------- modo roda ---------- */
   async function enterRoda(fromStart) {
+    setTimeout(rodaQueue, 50);
     stopListen();
     roda.on = true; roda.playing = false; roda.base = fromStart ? 0 : (player ? player.getTime() : 0); roda.start = performance.now();
     if (player && player.playing()) player.pause();
@@ -750,6 +751,7 @@
     if (!roda.on) return;
     roda.on = false; document.body.classList.remove('roda', 'gridv'); $('#rodabar').hidden = true; $('#rodaview').hidden = true; $('#r-nextsong').hidden = true;
     if (roda.lock) { roda.lock.release().catch(() => {}); roda.lock = null; }
+    $('#rq').hidden = true;
   }
   function updRoda() { $('#r-play').textContent = roda.playing ? 'Pausar' : 'Tocar'; $('#r-speed').textContent = Math.round(roda.speed * 100) + '%'; }
   function rodaToggle() { roda.base = now(); roda.start = performance.now(); roda.playing = !roda.playing; updRoda(); }
@@ -812,7 +814,7 @@
     const end = songEnd();
     const nb = $('#r-nextsong'), q = getQ(), qi = q.indexOf(song.id);
     const showNext = qi >= 0 && qi + 1 < q.length && end && t > end - 4;
-    if (showNext !== !nb.hidden) { nb.hidden = !showNext; if (showNext) store.get(q[qi + 1]).then(s => { nb.textContent = 'Próxima: ' + (s && s.title || 'música'); }); }
+    if (showNext !== !nb.hidden) { nb.hidden = !showNext; if (showNext) rodaQueue(); }
     if (roda.playing && end && t > end + 2) { roda.base = end + 2; roda.playing = false; roda.start = performance.now(); updRoda(); }
     if (!rodaGrid) return;
     const bars = rv.bars;
@@ -861,7 +863,7 @@
     const wasPlaying = roda.playing;
     await openSong(s, false, true);
     if (!roda.on) await enterRoda(true);
-    roda.base = 0; roda.start = performance.now(); roda.playing = wasPlaying; updRoda(); rvDirty = true; lastLine = -2;
+    roda.base = 0; roda.start = performance.now(); roda.playing = wasPlaying; updRoda(); rvDirty = true; lastLine = -2; rodaQueue();
   }
   function rodaMore() {
     const q = getQ(), qi = q.indexOf(song.id);
@@ -901,13 +903,14 @@
         b.querySelector('[data-a=reset]').onclick = () => { song.barAdj = { shift: 0, bpb: 4 }; close(); apply(); };
       });
   }
-  async function queuePicker() {
+  async function queuePicker(refresh) {
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id)));
-    modal(`<h3>Fila</h3><div class="res">${songs.map((s, i) => s ? `<button data-i="${i}">${i + 1}. ${esc(s.title || 'Sem título')}${s.id === song.id ? ' · tocando' : ''}<br><small>${s.chords.length ? 'com acordes' : 'sem acordes'}</small></button>` : '').join('')}</div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
+    if (refresh && !document.getElementById('qpick')) return;
+    modal(`<h3>Fila</h3><div class="res" id="qpick">${songs.map((s, i) => s ? `<button data-i="${i}">${i + 1}. ${esc(s.title || 'Sem título')}${s.id === song.id ? ' · tocando' : ''}<br><small>${s.chords.length ? 'com acordes' : 'sem acordes'}</small></button>` : '').join('')}</div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
-        b.querySelectorAll('[data-i]').forEach(x => x.onclick = async () => { close(); const s = songs[+x.dataset.i]; await openSong(s, false, true); if (!roda.on) await enterRoda(true); roda.base = 0; roda.start = performance.now(); updRoda(); });
+        b.querySelectorAll('[data-i]').forEach(x => x.onclick = async () => { close(); const s = songs[+x.dataset.i]; await openSong(s, false, true); if (!roda.on) await enterRoda(true); roda.base = 0; roda.start = performance.now(); updRoda(); rodaQueue(); });
       });
   }
 
@@ -940,7 +943,24 @@
   }
   function getQ() { try { return JSON.parse(localStorage.getItem('kc-fila') || '[]'); } catch (e) { return []; } }
   function setQ(q) { try { localStorage.setItem('kc-fila', JSON.stringify(q)); } catch (e) {} queueChanged(); }
-  function queueChanged() { if (mirror) mirror.qKey = ''; }
+  function queueChanged() { if (mirror) mirror.qKey = ''; clearTimeout(queueChanged.t); queueChanged.t = setTimeout(rodaQueue, 150); }
+  // faixa da fila no modo roda + lista aberta + botão "Próxima", sempre atualizados
+  async function rodaQueue() {
+    const el = $('#rq');
+    if (!roda.on || !song) { el.hidden = true; return; }
+    const q = getQ(), qi = q.indexOf(song.id);
+    const next = qi >= 0 ? q.slice(qi + 1) : q.filter(id => id !== song.id);
+    const songs = (await Promise.all(next.slice(0, 3).map(id => store.get(id).catch(() => null)))).filter(Boolean);
+    if (!roda.on) return;
+    el.hidden = false;
+    el.innerHTML = next.length
+      ? '<span class="lbl">Fila</span>' + songs.map((s, i) => `<span class="it${i ? '' : ' n1'}">${i ? '' : '<b>Próxima:</b> '}${esc(s.title || 'Buscando…')}${s.chords.length ? '' : ' <i>sem acordes</i>'}</span>`).join('') + (next.length > 3 ? `<span class="it">+${next.length - 3}</span>` : '')
+      : '<span class="lbl">Fila</span><span class="it">Nenhuma música depois desta.</span>';
+    const nb = $('#r-nextsong');
+    if (songs[0]) nb.textContent = 'Próxima: ' + (songs[0].title || 'música');
+    nb.dataset.has = songs[0] && qi >= 0 ? '1' : '';
+    if (document.getElementById('qpick')) queuePicker(true);
+  }
   async function addToQueue(raw, by) {
     const p = parseLink(raw);
     if (p.pl) { if (!by) importPlaylist(p.pl, true); return; }

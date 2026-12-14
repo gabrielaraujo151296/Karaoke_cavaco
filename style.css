@@ -194,3 +194,8 @@ details .qr{margin:8px 0}
 .topacts .ghost{background:var(--pan)}
 .topacts .primary{border-color:transparent}
 .topacts button:active{transform:translateY(1px);box-shadow:0 1px 2px rgb(0 0 0/.14)}
+.rq{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;background:#211a14;border:1px solid #3a2f25;border-radius:12px;padding:8px 12px;margin-bottom:10px;font-size:14px;color:#b7ab9b}
+.rq .lbl{color:var(--acc);font-weight:800}
+.rq .n1{color:#f3ece2;flex-basis:100%}
+.rq .n1 b{color:var(--acc)}
+.rq i{color:#8f8375;font-style:normal;font-size:12px}
