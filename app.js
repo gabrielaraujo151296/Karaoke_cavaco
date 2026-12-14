@@ -18,18 +18,28 @@
       const t = d.transaction('songs', mode); const r = fn(t.objectStore('songs'));
       t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error);
     }));
-    return { get: id => tx('readonly', s => s.get(id)), put: o => tx('readwrite', s => s.put(o)), del: id => tx('readwrite', s => s.delete(id)), all: () => tx('readonly', s => s.getAll()) };
+    return { get: id => tx('readonly', s => s.get(id)), put: o => tx('readwrite', s => s.put(plain(o))), del: id => tx('readwrite', s => s.delete(id)), all: () => tx('readonly', s => s.getAll()) };
   })();
 
   /* ---------- estado ---------- */
-  let song = null, player = null, mode = 'normal', results = [];
+  let song = null, player = null, mode = 'normal', results = [], songReady = null;
   const roda = { on: false, playing: false, base: 0, start: 0, speed: 1, lock: null };
   let listen = null;
   let markIdx = 0;
   let lastLine = -2, lastCur = '', lastNxt = '', userScrollAt = 0, model = null;
 
   let saveT = 0;
-  function save() { rvDirty = true; if (!song) return; clearTimeout(saveT); saveT = setTimeout(() => { song.updated = Date.now(); store.put(song).catch(() => toast('Não consegui salvar no celular.')); }, 400); }
+  // guarda só dados simples (o banco do celular recusa funções, promessas etc.)
+  function plain(o) { return JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'function' || (v && typeof v.then === 'function')) ? undefined : v)); }
+  let saveErr = 0;
+  function save() {
+    rvDirty = true; if (!song) return; clearTimeout(saveT);
+    const s = song;
+    saveT = setTimeout(() => {
+      s.updated = Date.now();
+      store.put(plain(s)).then(() => { saveErr = 0; }).catch(e => { if (Date.now() - saveErr > 60000) { saveErr = Date.now(); toast('Não consegui salvar no celular (' + ((e && e.name) || 'erro') + ').', 5000); } });
+    }, 400);
+  }
 
   /* ---------- utilidades de tela ---------- */
   let toastT = 0;
@@ -349,7 +359,7 @@
     // player
     const pp = (song.ext ? Promise.resolve(makeExt()) : song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)).then(pl => { if (!player || player.kind !== 'ext') player = pl; onMediaState(); updExt(); return pl; })
       .catch(() => { toast('Não consegui carregar o player. Confira a internet.', 5000); return null; });
-    song.ready = pp;
+    songReady = pp;
     // título e letra
     if (!song.title || (!song.lyr && fresh) || !song.cover) {
       const s0 = song;
@@ -995,7 +1005,7 @@
       if (s.chords.length && s.grid && coverage(s) >= 80) continue;
       await openSong(s, !s.lyr);
       prepBar(i, q.length);
-      const pl = await song.ready;
+      const pl = await songReady;
       if (!pl || pl.kind === 'ext' || prep.err) { prep.skipped++; prep.err = false; continue; }
       if (rate !== 1) pl.setRate(rate);
       pl.seek(0);
