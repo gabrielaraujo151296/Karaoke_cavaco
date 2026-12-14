@@ -169,3 +169,14 @@ body:has(#singer:not([hidden])) .primary{color:#1b140e}
 .pvlog{margin:0;padding-left:20px;color:var(--mut);font-size:15px}
 details summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
 details .qr{margin:8px 0}
+.gqi{display:flex;align-items:center;gap:6px;background:var(--pan);border-radius:12px;padding:6px 6px 6px 12px}
+.gqi span{flex:1;line-height:1.3}
+.gqi small{color:var(--mut)}
+.mv:disabled{opacity:.3}
+/* iPhones com iOS mais antigo (sem light-dark) */
+@supports not (color:light-dark(#000,#fff)){
+:root{--bg:#ffffff;--ink:#151413;--mut:#6b6762;--pan:#f2efeb;--line:#dcd7d1;--acc:#c8341a;--accbg:#c8341a;--on:#fff1c2}
+@media (prefers-color-scheme:dark){:root{--bg:#121110;--ink:#f4f2ef;--mut:#a39d96;--pan:#1f1d1b;--line:#34302c;--acc:#ff7a52;--accbg:#e0502c;--on:#3a2f12}}
+}
+.sing{padding-top:max(12px,env(safe-area-inset-top))}
+.res .mv:disabled{opacity:.3}

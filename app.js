@@ -449,6 +449,7 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     } catch (e) { toast('Sem permissão para o microfone. Libere nas configurações do site.', 5000); return; }
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
     const src = ctx.createMediaStreamSource(stream);
     const an = ctx.createAnalyser(); an.fftSize = 16384; an.smoothingTimeConstant = 0; src.connect(an);
     const buf = new Float32Array(an.frequencyBinCount);
@@ -927,6 +928,15 @@
         mirror.cli = connect(b, (topic, msg) => {
           let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
           if (topic.endsWith('/chords')) { receiveChords(j); return; }
+          if (topic.endsWith('/move')) {
+            if (!j || !j.id || (j.at && Date.now() - j.at > 60000)) return;
+            if (!mirror.seen) mirror.seen = new Set();
+            if (j.n && mirror.seen.has(j.n)) return; if (j.n) mirror.seen.add(j.n);
+            const q = getQ(), i = q.indexOf(j.id), k = i + (j.d < 0 ? -1 : 1);
+            if (i < 0 || k < 0 || k >= q.length) return;
+            [q[i], q[k]] = [q[k], q[i]]; setQ(q); renderLib();
+            return;
+          }
           if (!topic.endsWith('/add')) return;
           if (!j || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
           if (!mirror.seen) mirror.seen = new Set();
@@ -937,6 +947,7 @@
             mirror.ok = true; mirror.songKey = ''; mirror.qKey = ''; mirror.lastPub = 0; mirrorStatus();
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/add', { qos: 1 });
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/chords', { qos: 1 });
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/move', { qos: 1 });
           }
           else if (!mirror.ok && (st === 'err' || st === 'off') && b === 0 && !mirror.tries++) { try { mirror.cli.end(true); } catch (e) {} start(1); mirrorShow(); }
           else mirrorStatus(st);
@@ -1089,7 +1100,7 @@
     try { await mqttLib(); } catch (e) { st.textContent = 'Sem internet'; return; }
     let S = null, clk = null, li = -2, Q = null;
     const pre = 'kcavaco/v1/' + code + '/';
-    const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<button disabled>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · tocando' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</button>`).join('');
+    const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
     const openQueue = () => {
       let nm = ''; try { nm = localStorage.getItem('kc-nome') || ''; } catch (e) {}
       modal(`<h3>Fila da roda</h3><div class="res" id="gq">${qList()}</div>
@@ -1100,6 +1111,13 @@
         <div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
         (bx, close) => {
           bx.querySelector('[data-a=x]').onclick = close;
+          bx.querySelector('#gq').addEventListener('click', e => {
+            const m = e.target.closest('[data-mv]'); if (!m || m.disabled) return;
+            cli.publish(pre + 'move', JSON.stringify({ id: m.dataset.id, d: +m.dataset.mv, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
+            // mostra na hora; a fila oficial chega em seguida
+            const i = Q.list.findIndex(x => x.id === m.dataset.id), k = i + +m.dataset.mv;
+            if (i >= 0 && k >= 0 && k < Q.list.length) { [Q.list[i], Q.list[k]] = [Q.list[k], Q.list[i]]; bx.querySelector('#gq').innerHTML = qList(); }
+          });
           bx.querySelector('#gp').onclick = async () => { try { bx.querySelector('#gl').value = await navigator.clipboard.readText(); } catch (e) { bx.querySelector('#gl').focus(); } };
           bx.querySelector('#gf').onsubmit = e => {
             e.preventDefault();
@@ -1210,6 +1228,10 @@
 
   /* ---------- início ---------- */
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (isIOS) $('#hint').innerHTML = standalone ? 'No iPhone, copie o link no app do YouTube ou do Spotify (Compartilhar, Copiar link) e toque em Colar.'
+    : 'Para instalar no iPhone: abra no Safari, toque em Compartilhar e depois em <b>Adicionar à Tela de Início</b>. Para trazer músicas, copie o link no YouTube ou Spotify e toque em Colar.';
   const qs0 = new URLSearchParams(location.search);
   if (!qs0.get('sala')) { renderLib(); requestAnimationFrame(tick); }
   const qs = new URLSearchParams(location.search);
