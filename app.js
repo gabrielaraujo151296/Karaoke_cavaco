@@ -524,7 +524,10 @@
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
     const src = ctx.createMediaStreamSource(stream);
-    const an = ctx.createAnalyser(); an.fftSize = 16384; an.smoothingTimeConstant = 0; src.connect(an);
+    const rate = (player && player.rate) || 1;
+    // em velocidade maior a janela encolhe, para cobrir o mesmo trecho de música
+    const an = ctx.createAnalyser(); an.fftSize = rate >= 1.4 ? 8192 : 16384; an.smoothingTimeConstant = 0; src.connect(an);
+    const lagReal = an.fftSize / ctx.sampleRate / 2 + 0.13;
     const buf = new Float32Array(an.frequencyBinCount);
     song.edited = false;
     if (!song.onset) song.onset = {};
@@ -549,15 +552,15 @@
       if (!player || !player.playing()) return;
       an.getFloatFrequencyData(buf);
       const f = C.chromaFromSpectrum(buf, ctx.sampleRate, an.fftSize);
-      const t = player.getTime() - 0.3 * (player.rate || 1); // janela de análise + atraso do microfone
+      const t = player.getTime() - lagReal * (player.rate || 1); // meia janela de análise + atraso do microfone
       if (t < 0) return;
       song.frames[Math.round(t * 10)] = [Math.round(f.e * 1e5) / 1e5].concat(f.c.map(x => Math.round(x * 1000) / 1000));
       listen.recent.push(f.c); if (listen.recent.length > 8) listen.recent.shift();
       listen.live = C.quickChord(listen.recent);
       listen.n++;
-      if (listen.n % 30 === 0) analyze();
+      if (listen.n % Math.round(30 * rate) === 0) analyze();
       updateListenBtn();
-    }, 100);
+    }, Math.round(100 / rate)); // mesma quantidade de medições por segundo de música
     $('#b-listen').classList.add('rec');
     updateListenBtn();
     if (!player.playing() && player.kind !== 'ext') player.play();
@@ -988,7 +991,7 @@
   let prep = null;
   function prepAsk() {
     modal(`<h3>Preparar acordes da fila</h3><p>O celular vai tocar cada música que ainda não tem acordes e ouvir pelo microfone. Deixe o volume alto, a tela ligada e o ambiente quieto. Em velocidade maior termina antes, mas pode errar um pouco mais.</p>
-      <div class="res"><button data-r="1">Velocidade normal</button><button data-r="1.5">1,5× (só YouTube)</button><button data-r="2">2× (só YouTube)</button></div>
+      <div class="res"><button data-r="1">Velocidade normal (mais preciso)</button><button data-r="1.5">1,5× (só YouTube, erra um pouco mais)</button><button data-r="2">2× (só YouTube, erra bem mais — só para uma prévia)</button></div>
       <div class="acts"><button class="ghost" data-a="x">Cancelar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
