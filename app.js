@@ -936,8 +936,10 @@
   function setCurQ(id) { curQ = id; try { localStorage.setItem('kc-cur', id); } catch (e) {} }
   function queueInsert(id) {
     const q = getQ();
-    if (q.includes(id)) return { pos: q.indexOf(id), dup: true };
-    const ci = curQ ? q.indexOf(curQ) : -1;
+    let ci = curQ ? q.indexOf(curQ) : -1;
+    const old = q.indexOf(id);
+    if (old >= 0 && old >= ci) return { pos: old, dup: true, ci };
+    if (old >= 0) { q.splice(old, 1); ci = curQ ? q.indexOf(curQ) : -1; } // já tocou: volta para a fila
     let pos = q.length;
     if (ci >= 0) {
       pos = ci + 2;
@@ -976,18 +978,94 @@
     nb.dataset.has = songs[0] && qi >= 0 ? '1' : '';
     if (document.getElementById('qpick')) queuePicker(true);
   }
-  async function addToQueue(raw, by) {
+  // ---- repetidas e outras versões ----
+  function normName(t) {
+    return String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/\(.*?\)|\[.*?\]/g, ' ')
+      .replace(/\b(ao vivo|live|ac[uú]stico|acustico|remaster(izado)?|vers[aã]o|official|oficial|clipe|video|audio|lyrics?|letra|hd|dvd|cover)\b/g, ' ')
+      .replace(/\s+(feat|ft|part|participacao|com)\.?\s.*$/, ' ')
+      .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  // nome da música: o do banco de letras; sem ele, o título do vídeo sem o artista
+  function songName(s) {
+    if (s.lyr && s.lyr.name) return normName(s.lyr.name);
+    let t = C.cleanTitle(s.title || '');
+    const parts = t.split(/\s[-–—|]\s/);
+    if (parts.length > 1) t = parts[parts.length - 1];
+    return normName(t);
+  }
+  function sameSong(a, b) {
+    if (!a || !b || a.id === b.id) return false;
+    if (a.lyr && b.lyr && a.lyr.id && a.lyr.id === b.lyr.id) return true;
+    const na = songName(a), nb = songName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    // títulos de vídeo sem letra: compara as palavras
+    if (!(a.lyr && b.lyr)) {
+      const wa = new Set(normName(a.title).split(' ').filter(w => w.length > 2)), wb = new Set(normName(b.title).split(' ').filter(w => w.length > 2));
+      const nA = new Set(na.split(' ').filter(w => w.length > 2)), nB = new Set(nb.split(' ').filter(w => w.length > 2));
+      const inside = (x, y) => x.size >= 2 && [...x].every(w => y.has(w));
+      if (inside(nA, wb) || inside(nB, wa)) return true;
+    }
+    return false;
+  }
+  function upcoming(q) { const ci = curQ ? q.indexOf(curQ) : -1; return ci >= 0 ? q.slice(ci) : q; }
+  function posText(id) {
+    const q = getQ(), ci = curQ ? q.indexOf(curQ) : -1, i = q.indexOf(id);
+    if (i < 0) return '';
+    if (id === curQ) return 'tocando agora';
+    return ci >= 0 ? (i - ci) + 'ª depois da atual' : (i + 1) + 'ª da fila';
+  }
+  async function findVersion(s) {
+    for (const id of upcoming(getQ())) {
+      if (id === s.id) continue;
+      const o = await store.get(id).catch(() => null);
+      if (sameSong(s, o)) return o;
+    }
+    return null;
+  }
+  function reply(n, o) {
+    if (!n || !mirror || !mirror.ok) return;
+    mirror.cli.publish('kcavaco/v1/' + mirror.code + '/reply', JSON.stringify(Object.assign({ n, at: Date.now() }, o)), { qos: 1 });
+  }
+  async function addToQueue(raw, by, n, force) {
     const p = parseLink(raw);
-    if (p.pl) { if (!by) importPlaylist(p.pl, true); return; }
-    if (p.err) { if (!by) toast(p.err, 5000); return; }
+    if (p.pl) { if (!by) importPlaylist(p.pl, true); else reply(n, { st: 'err', msg: 'Playlist não dá para pedir; peça uma música de cada vez.' }); return; }
+    if (p.err) { if (!by) toast(p.err, 5000); else reply(n, { st: 'err', msg: p.err }); return; }
     let s = await store.get(p.id).catch(() => null);
     if (!s) s = { id: p.id, src: p.src, vid: p.vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() };
+    return enqueue(s, by, n, force);
+  }
+  async function enqueue(s, by, n, force) {
+    // a mesma música (mesmo vídeo) ainda por tocar
+    if (upcoming(getQ()).includes(s.id)) {
+      const pos = posText(s.id);
+      if (by) reply(n, { st: 'dup', title: s.title || '', pos }); else toast('Essa música já está na fila (' + pos + ').', 4000);
+      return;
+    }
+    // descobre o nome antes de comparar versões
+    if (!s.title || !s.lyr) {
+      if (!by) toast('Buscando a música…', 3000);
+      await prepareMeta(s, null);
+      const cur = await store.get(s.id).catch(() => null);
+      if (cur) { cur.title = cur.title || s.title; cur.cover = cur.cover || s.cover; cur.query = s.query || cur.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } s = cur; }
+    }
+    if (!force) {
+      const other = await findVersion(s);
+      if (other) {
+        const pos = posText(other.id);
+        if (by) { reply(n, { st: 'ver', title: s.title || '', other: other.title || '', pos }); return; }
+        const go = await ask('Essa música já está na fila', `Parece outra versão de "${other.title || 'uma música da fila'}" (${pos}). Pôr esta também?`, 'Pôr mesmo assim');
+        if (!go) return;
+      }
+    }
     if (by) s.by = String(by).slice(0, 30);
     await store.put(s);
     const ins = queueInsert(s.id);
     renderLib(); queueChanged();
-    toast(by ? by + ' pediu uma música. ' + insertMsg(ins) : insertMsg(ins) + ' Buscando a letra…', 4000);
-    if (!s.title || !s.lyr) { await prepareMeta(s, null); const cur = await store.get(s.id); if (cur) { cur.title = s.title; cur.cover = s.cover; cur.query = s.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } await store.put(cur); } renderLib(); queueChanged(); if (by && s.title) toast(by + ' pôs na fila: ' + s.title, 4000); }
+    const where = posText(s.id);
+    toast((by ? by + ' pôs na fila: ' : 'Na fila: ') + (s.title || 'música') + ' (' + where + ').', 4500);
+    reply(n, { st: 'ok', title: s.title || '', pos: where });
   }
   // preparar: toca as músicas sem acordes uma atrás da outra e ouve
   let prep = null;
@@ -1123,7 +1201,7 @@
           if (!j || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
           if (!mirror.seen) mirror.seen = new Set();
           const id = j.n || j.url; if (mirror.seen.has(id)) return; mirror.seen.add(id);
-          addToQueue(String(j.url).slice(0, 300), String(j.by || 'Alguém da roda').slice(0, 30));
+          addToQueue(String(j.url).slice(0, 300), String(j.by || 'Alguém da roda').slice(0, 30), String(j.n || '').slice(0, 20), !!j.force);
         }, st => {
           if (st === 'ok') {
             mirror.ok = true; mirror.songKey = ''; mirror.qKey = ''; mirror.lastPub = 0; mirrorStatus();
@@ -1196,7 +1274,7 @@
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
     const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: s.chords.length && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
-    mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: song ? song.id : '', list }), { retain: true, qos: 1 });
+    mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: curQ || (song ? song.id : ''), list }), { retain: true, qos: 1 });
   }
   // imagem com a logo, o QR code e o link, para mandar no grupo da roda
   async function qrImage(url) {
@@ -1244,7 +1322,7 @@
       mirror.cli.publish(pre + 'song', JSON.stringify({ id: song.id, title: song.title || '', key: song.key ? C.keyName(song.key, song.tr, flats()) : '', synced: !!(L && L.synced), lines }), { retain: true, qos: 1 });
       mirror.lastPub = 0;
     }
-    const qk = getQ().join(',') + '|' + song.id;
+    const qk = getQ().join(',') + '|' + song.id + '|' + curQ;
     if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); }
     const playing = roda.on ? roda.playing : !!(player && player.playing());
     const speed = roda.on ? roda.speed : (player && player.rate) || 1;
@@ -1333,11 +1411,39 @@
     let S = null, clk = null, li = -2, Q = null, cli = null;
     const pre = 'kcavaco/v1/' + code + '/';
     const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
-    const send = (url, by) => {
+    const pending = {};
+    const posOf = id => {
+      if (!Q) return '';
+      const i = Q.list.findIndex(x => x.id === id), ci = Q.list.findIndex(x => x.id === Q.cur);
+      if (i < 0) return '';
+      if (id === Q.cur) return 'tocando agora';
+      return ci >= 0 ? (i - ci) + 'ª depois da atual' : (i + 1) + 'ª da fila';
+    };
+    const tell = (title, text, again) => modal(`<h3>${esc(title)}</h3><p>${text}</p><div class="acts">${again ? '<button class="ghost" data-a="again">Pedir mesmo assim</button>' : ''}<button class="primary" data-a="x">OK</button></div>`,
+      (bx, close) => { bx.querySelector('[data-a=x]').onclick = close; const ag = bx.querySelector('[data-a=again]'); if (ag) ag.onclick = () => { close(); again(); }; });
+    const send = (url, by, force) => {
       if (!cli || !cli.ready()) { toast('Ainda conectando à roda. Tente de novo em alguns segundos.', 4000); return; }
-      cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
+      // a mesma música ainda por tocar: avisa na hora, sem mandar
+      const id = parseLink(url).id;
+      if (!force && Q && id) {
+        const ci = Q.list.findIndex(x => x.id === Q.cur);
+        const i = Q.list.findIndex(x => x.id === id);
+        if (i >= 0 && i >= ci) { const x = Q.list[i]; tell('Já está na fila', `<b>${esc(x.t)}</b> já está na fila (${esc(posOf(id))})${x.by ? ', pedida por ' + esc(x.by) : ''}.`); $('#sg-link').value = ''; return; }
+      }
+      const n = Math.random().toString(36).slice(2, 12);
+      pending[n] = { url, by, t: setTimeout(() => { if (pending[n]) { delete pending[n]; toast('Pedido enviado. Se não aparecer na fila, peça de novo.', 5000); } }, 20000) };
+      cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n, force: force ? 1 : 0 }), { qos: 1 });
       $('#sg-link').value = '';
-      toast('Pedido enviado. Entra na fila em instantes.');
+      toast('Pedido enviado. Conferindo a fila…', 20000);
+    };
+    const onReply = j => {
+      const pd = pending[j.n]; if (!pd) return;
+      clearTimeout(pd.t); delete pending[j.n];
+      $('#toast').hidden = true;
+      if (j.st === 'ok') toast('Pedido aceito: ' + (j.title || 'música') + (j.pos ? ' (' + j.pos + ')' : '') + '.', 5000);
+      else if (j.st === 'dup') tell('Já está na fila', `<b>${esc(j.title || 'Essa música')}</b> já está na fila (${esc(j.pos)}).`);
+      else if (j.st === 'ver') tell('Já tem essa música na fila', `Parece outra versão de <b>${esc(j.other || 'uma música da fila')}</b>, que está ${esc(j.pos)}.`, () => send(pd.url, pd.by, true));
+      else tell('Não deu para pedir', esc(j.msg || 'Tente outro link.'));
     };
     $('#sg-form').addEventListener('submit', e => {
       e.preventDefault();
@@ -1379,6 +1485,7 @@
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
       if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
       if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }
+      if (topic === pre + 'reply') { onReply(j); return; }
       if (topic === pre + 'queue') { Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); $('#sg-q').textContent = 'Ver fila' + (Q.list.length ? ' (' + Q.list.length + ')' : ''); }
     }, s => { st.textContent = s === 'ok' ? 'Conectado' : 'Reconectando…'; if (s === 'ok') cli.subscribe(pre + '#', { qos: 1 }); });
     const drawSong = () => {
@@ -1430,7 +1537,7 @@
   });
   $('#lib').addEventListener('click', async e => {
     const aq = e.target.closest('[data-addq]');
-    if (aq) { const r = queueInsert(aq.dataset.addq); renderLib(); toast(insertMsg(r)); return; }
+    if (aq) { const s = await store.get(aq.dataset.addq); if (s) enqueue(s); return; }
     const o = e.target.closest('[data-id]'), d = e.target.closest('[data-del]');
     if (o) { const s = await store.get(o.dataset.id); if (s) openSong(s, false); }
     if (d && await ask('Apagar música?', 'A cifra e as correções desta música vão embora.', 'Apagar')) { await store.del(d.dataset.del); renderLib(); }
@@ -1447,7 +1554,7 @@
   $('#q-roda').addEventListener('click', startQueueRoda);
   $('#q-mirror').addEventListener('click', mirrorStart);
   // espelhar também com a tela inicial aberta: publica a fila
-  setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|'; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
+  setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|' + curQ; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
   $('#b-mirror').addEventListener('click', mirrorStart);
   $('#b-redo').addEventListener('click', () => {
     const inQ = getQ().includes(song.id);
@@ -1461,7 +1568,7 @@
         const p = b.querySelector('[data-a=prep]'); if (p) p.onclick = () => { close(); wipe(); toast('Cifra apagada. O preparador vai ouvir esta música de novo.', 4000); };
       });
   });
-  $('#b-addq').addEventListener('click', () => { toast(insertMsg(queueInsert(song.id))); });
+  $('#b-addq').addEventListener('click', () => { save(); enqueue(song); });
   $('#q-shuffle').addEventListener('click', shuffleQueue);
   $('#r-more').addEventListener('click', rodaMore);
   $('#r-nextsong').addEventListener('click', nextInQueue);
