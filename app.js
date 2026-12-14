@@ -950,6 +950,17 @@
     q.splice(pos, 0, id); lastIns = ci >= 0 ? id : null; setQ(q);
     return { pos, ci };
   }
+  // música pedida que já está mais para trás na fila: sobe para onde um pedido entraria
+  function queueBump(id) {
+    const q = getQ(), ci = curQ ? q.indexOf(curQ) : -1, idx = q.indexOf(id);
+    if (idx < 0 || ci < 0 || id === curQ) return { moved: false };
+    let target = ci + 2;
+    const li = lastIns && lastIns !== id ? q.indexOf(lastIns) : -1;
+    if (li >= target) target = li + 1;
+    if (idx <= target) return { moved: false };
+    q.splice(idx, 1); q.splice(target, 0, id); lastIns = id; setQ(q);
+    return { moved: true };
+  }
   function insertMsg(r) { return r.dup ? 'Já está na fila.' : r.ci >= 0 ? 'Na fila: entra como a ' + (r.pos - r.ci) + 'ª depois da atual.' : 'Na fila (' + (r.pos + 1) + 'ª).'; }
   function shuffleQueue() {
     const q = getQ(); const ci = curQ ? q.indexOf(curQ) : -1;
@@ -1039,8 +1050,13 @@
   async function enqueue(s, by, n, force) {
     // a mesma música (mesmo vídeo) ainda por tocar
     if (upcoming(getQ()).includes(s.id)) {
+      const r = queueBump(s.id);
+      if (r.moved) renderLib();
       const pos = posText(s.id);
-      if (by) reply(n, { st: 'dup', title: s.title || '', pos }); else toast('Essa música já está na fila (' + pos + ').', 4000);
+      if (by) {
+        reply(n, { st: r.moved ? 'moved' : 'dup', title: s.title || '', pos });
+        if (r.moved) toast(by + ' pediu ' + (s.title || 'uma música') + ' de novo: subiu para ' + pos + '.', 4500);
+      } else toast(r.moved ? (s.title || 'A música') + ' já estava na fila e subiu para ' + pos + '.' : 'Essa música já está na fila (' + pos + ').', 4500);
       return;
     }
     // descobre o nome antes de comparar versões
@@ -1053,10 +1069,19 @@
     if (!force) {
       const other = await findVersion(s);
       if (other) {
-        const pos = posText(other.id);
-        if (by) { reply(n, { st: 'ver', title: s.title || '', other: other.title || '', pos }); return; }
-        const go = await ask('Essa música já está na fila', `Parece outra versão de "${other.title || 'uma música da fila'}" (${pos}). Pôr esta também?`, 'Pôr mesmo assim');
-        if (!go) return;
+        if (by) {
+          const r = queueBump(other.id); if (r.moved) renderLib();
+          const pos = posText(other.id);
+          reply(n, { st: 'ver', title: s.title || '', other: other.title || '', pos, moved: r.moved });
+          if (r.moved) toast(by + ' pediu ' + (other.title || 'uma música da fila') + ' (outra versão): subiu para ' + pos + '.', 4500);
+          return;
+        }
+        const pos0 = posText(other.id);
+        const choice = await new Promise(res => modal(`<h3>Essa música já está na fila</h3><p>Parece outra versão de <b>${esc(other.title || 'uma música da fila')}</b> (${esc(pos0)}).</p>
+          <div class="res"><button data-a="bump">Subir a que já está na fila</button><button data-a="add">Pôr esta versão também</button></div><div class="acts"><button class="ghost" data-a="x">Cancelar</button></div>`,
+          (b, close) => b.querySelectorAll('[data-a]').forEach(x => x.onclick = () => { close(); res(x.dataset.a); })));
+        if (choice === 'bump') { const r = queueBump(other.id); renderLib(); toast(r.moved ? (other.title || 'A música') + ' subiu para ' + posText(other.id) + '.' : 'Ela já está perto: ' + posText(other.id) + '.', 4500); return; }
+        if (choice !== 'add') return;
       }
     }
     if (by) s.by = String(by).slice(0, 30);
@@ -1419,17 +1444,13 @@
       if (id === Q.cur) return 'tocando agora';
       return ci >= 0 ? (i - ci) + 'ª depois da atual' : (i + 1) + 'ª da fila';
     };
-    const tell = (title, text, again) => modal(`<h3>${esc(title)}</h3><p>${text}</p><div class="acts">${again ? '<button class="ghost" data-a="again">Pedir mesmo assim</button>' : ''}<button class="primary" data-a="x">OK</button></div>`,
+    const tell = (title, text, again) => modal(`<h3>${esc(title)}</h3><p>${text}</p><div class="acts">${again ? '<button class="ghost" data-a="again">Pôr esta versão também</button>' : ''}<button class="primary" data-a="x">OK</button></div>`,
       (bx, close) => { bx.querySelector('[data-a=x]').onclick = close; const ag = bx.querySelector('[data-a=again]'); if (ag) ag.onclick = () => { close(); again(); }; });
     const send = (url, by, force) => {
       if (!cli || !cli.ready()) { toast('Ainda conectando à roda. Tente de novo em alguns segundos.', 4000); return; }
       // a mesma música ainda por tocar: avisa na hora, sem mandar
       const id = parseLink(url).id;
-      if (!force && Q && id) {
-        const ci = Q.list.findIndex(x => x.id === Q.cur);
-        const i = Q.list.findIndex(x => x.id === id);
-        if (i >= 0 && i >= ci) { const x = Q.list[i]; tell('Já está na fila', `<b>${esc(x.t)}</b> já está na fila (${esc(posOf(id))})${x.by ? ', pedida por ' + esc(x.by) : ''}.`); $('#sg-link').value = ''; return; }
-      }
+      if (!force && Q && id && id === Q.cur) { tell('Essa está tocando agora', `<b>${esc((Q.list.find(x => x.id === id) || {}).t || 'Essa música')}</b> é a que está tocando.`); $('#sg-link').value = ''; return; }
       const n = Math.random().toString(36).slice(2, 12);
       pending[n] = { url, by, t: setTimeout(() => { if (pending[n]) { delete pending[n]; toast('Pedido enviado. Se não aparecer na fila, peça de novo.', 5000); } }, 20000) };
       cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n, force: force ? 1 : 0 }), { qos: 1 });
@@ -1441,8 +1462,9 @@
       clearTimeout(pd.t); delete pending[j.n];
       $('#toast').hidden = true;
       if (j.st === 'ok') toast('Pedido aceito: ' + (j.title || 'música') + (j.pos ? ' (' + j.pos + ')' : '') + '.', 5000);
-      else if (j.st === 'dup') tell('Já está na fila', `<b>${esc(j.title || 'Essa música')}</b> já está na fila (${esc(j.pos)}).`);
-      else if (j.st === 'ver') tell('Já tem essa música na fila', `Parece outra versão de <b>${esc(j.other || 'uma música da fila')}</b>, que está ${esc(j.pos)}.`, () => send(pd.url, pd.by, true));
+      else if (j.st === 'moved') tell('Já estava na fila', `<b>${esc(j.title || 'Essa música')}</b> já estava na fila e subiu para <b>${esc(j.pos)}</b>.`);
+      else if (j.st === 'dup') tell('Já está na fila', `<b>${esc(j.title || 'Essa música')}</b> já está na fila, e perto: <b>${esc(j.pos)}</b>.`);
+      else if (j.st === 'ver') tell('Já tem essa música na fila', `Parece outra versão de <b>${esc(j.other || 'uma música da fila')}</b>. Ela ${j.moved ? 'subiu para' : 'já está em'} <b>${esc(j.pos)}</b>.`, () => send(pd.url, pd.by, true));
       else tell('Não deu para pedir', esc(j.msg || 'Tente outro link.'));
     };
     $('#sg-form').addEventListener('submit', e => {
