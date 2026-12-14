@@ -344,6 +344,7 @@
     box.hidden = !!song.ext; $('#extbar').hidden = !song.ext;
     renderAll();
     if (!keepRoda && !prep) history.pushState({ v: 'song' }, '', '#musica');
+    if (!prep && getQ().includes(song.id)) setCurQ(song.id);
     rvDirty = true;
     // player
     const pp = (song.ext ? Promise.resolve(makeExt()) : song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)).then(pl => { if (!player || player.kind !== 'ext') player = pl; onMediaState(); updExt(); return pl; })
@@ -866,7 +867,7 @@
       <div class="res">
         <button data-a="view">${rodaGrid ? 'Ver a letra com cifra' : 'Ver a grade de compassos'}</button>
         <button data-a="mirror">Espelhar letra para o cantor</button>
-        ${q.length ? `<button data-a="queue">Fila (${q.length} músicas)</button>` : ''}
+        ${q.length ? `<button data-a="queue">Fila (${q.length} músicas)</button><button data-a="shuf">Embaralhar a fila</button>` : ''}
         ${qi >= 0 && qi + 1 < q.length ? '<button data-a="next">Pular para a próxima da fila</button>' : ''}
       </div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
@@ -874,6 +875,7 @@
         b.querySelector('[data-a=view]').onclick = () => { close(); rodaGrid = !rodaGrid; document.body.classList.toggle('gridv', rodaGrid); $('#rodaview').hidden = !rodaGrid; rvDirty = true; lastLine = -2; lastCur = lastNxt = '#'; };
         b.querySelector('[data-a=mirror]').onclick = () => { close(); mirrorStart(); };
         const qb = b.querySelector('[data-a=queue]'); if (qb) qb.onclick = () => { close(); queuePicker(); };
+        const sb = b.querySelector('[data-a=shuf]'); if (sb) sb.onclick = () => { close(); shuffleQueue(); };
         const nb = b.querySelector('[data-a=next]'); if (nb) nb.onclick = () => { close(); nextInQueue(); };
       });
   }
@@ -888,6 +890,32 @@
   }
 
   /* ---------- fila ---------- */
+  // pedidos entram como a 2ª música depois da que está tocando (uma no meio, para dar tempo de preparar)
+  let curQ = null, lastIns = null;
+  try { curQ = localStorage.getItem('kc-cur'); } catch (e) {}
+  function setCurQ(id) { curQ = id; try { localStorage.setItem('kc-cur', id); } catch (e) {} }
+  function queueInsert(id) {
+    const q = getQ();
+    if (q.includes(id)) return { pos: q.indexOf(id), dup: true };
+    const ci = curQ ? q.indexOf(curQ) : -1;
+    let pos = q.length;
+    if (ci >= 0) {
+      pos = ci + 2;
+      const li = lastIns ? q.indexOf(lastIns) : -1;
+      if (li >= pos) pos = li + 1;
+      pos = Math.min(pos, q.length);
+    }
+    q.splice(pos, 0, id); lastIns = ci >= 0 ? id : null; setQ(q);
+    return { pos, ci };
+  }
+  function insertMsg(r) { return r.dup ? 'Já está na fila.' : r.ci >= 0 ? 'Na fila: entra como a ' + (r.pos - r.ci) + 'ª depois da atual.' : 'Na fila (' + (r.pos + 1) + 'ª).'; }
+  function shuffleQueue() {
+    const q = getQ(); const ci = curQ ? q.indexOf(curQ) : -1;
+    const head = q.slice(0, ci + 1), rest = q.slice(ci + 1);
+    for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    setQ(head.concat(rest)); lastIns = null; renderLib();
+    toast(ci >= 0 ? 'Fila embaralhada (a que está tocando ficou no lugar).' : 'Fila embaralhada.');
+  }
   function getQ() { try { return JSON.parse(localStorage.getItem('kc-fila') || '[]'); } catch (e) { return []; } }
   function setQ(q) { try { localStorage.setItem('kc-fila', JSON.stringify(q)); } catch (e) {} queueChanged(); }
   function queueChanged() { if (mirror) mirror.qKey = ''; }
@@ -897,10 +925,11 @@
     if (p.err) { if (!by) toast(p.err, 5000); return; }
     let s = await store.get(p.id).catch(() => null);
     if (!s) s = { id: p.id, src: p.src, vid: p.vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() };
-    const q = getQ(); if (!q.includes(s.id)) q.push(s.id); setQ(q);
     if (by) s.by = String(by).slice(0, 30);
-    await store.put(s); renderLib(); queueChanged();
-    toast(by ? by + ' pediu uma música. Buscando…' : 'Na fila. Buscando a letra…', 4000);
+    await store.put(s);
+    const ins = queueInsert(s.id);
+    renderLib(); queueChanged();
+    toast(by ? by + ' pediu uma música. ' + insertMsg(ins) : insertMsg(ins) + ' Buscando a letra…', 4000);
     if (!s.title || !s.lyr) { await prepareMeta(s, null); const cur = await store.get(s.id); if (cur) { cur.title = s.title; cur.cover = s.cover; cur.query = s.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } await store.put(cur); } renderLib(); queueChanged(); if (by && s.title) toast(by + ' pôs na fila: ' + s.title, 4000); }
   }
   // preparar: toca as músicas sem acordes uma atrás da outra e ouve
@@ -1020,7 +1049,20 @@
     }
     mirrorShow();
   }
-  function mirrorURL() { return location.origin + location.pathname + '?sala=' + mirror.code + '&b=' + mirror.b; }
+  function mirrorURL() { return location.origin + location.pathname + '?sala=' + mirror.code; }
+  // tenta um servidor e, se não conectar, o outro (o link é sempre o mesmo)
+  function connectAny(b, onMsg, onStatus) {
+    let cur = b, ok = false, cli;
+    const go = () => {
+      cli = connect(cur, onMsg, st => {
+        if (st === 'ok') ok = true;
+        if (!ok && (st === 'err' || st === 'off')) { try { cli.end(true); } catch (e) {} cur = 1 - cur; setTimeout(go, 1500); onStatus('re'); return; }
+        onStatus(st);
+      });
+    };
+    go();
+    return { publish: (...x) => cli.publish(...x), subscribe: (...x) => cli.subscribe(...x) };
+  }
   function mirrorStatus(st) {
     const el = document.getElementById('mr-st'); if (!el) return;
     el.textContent = mirror && mirror.ok && (!st || st === 'ok') ? 'Conectado. A letra já está indo para o outro celular.' : 'Conectando…';
@@ -1100,7 +1142,7 @@
     const pre = 'kcavaco/v1/' + code + '/';
     let Q = null, running = false, rate = 1;
     const tried = new Set();
-    const cli = connect(b, (topic, msg) => {
+    const cli = connectAny(b, (topic, msg) => {
       if (topic !== pre + 'queue') return;
       try { Q = JSON.parse(msg.toString()); } catch (e) { return; }
       if (running && !song) loop();
@@ -1195,7 +1237,7 @@
         });
     };
     $('#sg-q').addEventListener('click', openQueue);
-    const cli = connect(b, (topic, msg) => {
+    const cli = connectAny(b, (topic, msg) => {
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
       if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
       if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }
@@ -1232,9 +1274,9 @@
     const byId = {}; all.forEach(s => { byId[s.id] = s; });
     let q = getQ().filter(id => byId[id]); setQ(q);
     $('#q-count').textContent = q.length ? q.length + (q.length > 1 ? ' músicas' : ' música') : '';
-    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${s.chords.length ? '<span class="st">acordes ok</span>' : 'sem acordes'}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
+    $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}${id === curQ ? ' · <b class="st">atual</b>' : ''}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${s.chords.length ? '<span class="st">acordes ok</span>' : 'sem acordes'}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
       : '<li class="empty">Fila vazia. Cole um link e toque em Pôr na fila, ou use + fila nas suas músicas.</li>';
-    $('#q-prep').disabled = $('#q-roda').disabled = !q.length;
+    $('#q-prep').disabled = $('#q-roda').disabled = $('#q-shuffle').disabled = !q.length;
     const list = all.sort((a, b) => b.updated - a.updated);
     const ul = $('#lib');
     ul.innerHTML = list.length ? list.map(s => `<li><button class="open" data-id="${esc(s.id)}"><span>${esc(s.title || 'Sem título')}</span><small>${s.src === 'yt' ? 'YouTube' : 'Spotify'} · ${s.key ? 'tom ' + esc(C.keyName(s.key, s.tr, C.useFlats(s.key, s.tr))) : 'sem acordes'}${s.chords && s.chords.length ? ' · ' + s.chords.length + ' acordes' : ''}</small></button><button class="mv" data-addq="${esc(s.id)}" aria-label="Pôr na fila">+</button><button class="ghost icon" data-del="${esc(s.id)}" aria-label="Apagar">&#215;</button></li>`).join('')
@@ -1249,7 +1291,7 @@
   });
   $('#lib').addEventListener('click', async e => {
     const aq = e.target.closest('[data-addq]');
-    if (aq) { const q = getQ(); if (!q.includes(aq.dataset.addq)) { q.push(aq.dataset.addq); setQ(q); } renderLib(); toast('Na fila.'); return; }
+    if (aq) { const r = queueInsert(aq.dataset.addq); renderLib(); toast(insertMsg(r)); return; }
     const o = e.target.closest('[data-id]'), d = e.target.closest('[data-del]');
     if (o) { const s = await store.get(o.dataset.id); if (s) openSong(s, false); }
     if (d && await ask('Apagar música?', 'A cifra e as correções desta música vão embora.', 'Apagar')) { await store.del(d.dataset.del); renderLib(); }
@@ -1268,7 +1310,8 @@
   // espelhar também com a tela inicial aberta: publica a fila
   setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|'; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
   $('#b-mirror').addEventListener('click', mirrorStart);
-  $('#b-addq').addEventListener('click', () => { const q = getQ(); if (!q.includes(song.id)) { q.push(song.id); setQ(q); } toast('Na fila (' + q.length + ').'); });
+  $('#b-addq').addEventListener('click', () => { toast(insertMsg(queueInsert(song.id))); });
+  $('#q-shuffle').addEventListener('click', shuffleQueue);
   $('#r-more').addEventListener('click', rodaMore);
   $('#r-nextsong').addEventListener('click', nextInQueue);
   window.addEventListener('popstate', async () => { if (prep) prep.stop = true; if (!$('#song').hidden) { await closeSong(); show('home'); renderLib(); } });
