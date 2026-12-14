@@ -52,11 +52,13 @@
   function parseLink(u) {
     u = String(u || '').trim();
     const urlIn = u.match(/https?:\/\/\S+/); if (urlIn) u = urlIn[0];
+    const pl = u.match(/youtube\.com\/(?:playlist|watch)\?(?:\S*?&)?list=([\w-]+)/);
+    if (pl && !/[?&]v=/.test(u)) return { pl: pl[1] };
     let m = u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:\S*?&)?v=|shorts\/|embed\/|live\/|v\/))([\w-]{11})/);
     if (m) return { src: 'yt', vid: m[1], id: 'yt:' + m[1] };
     m = u.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([A-Za-z0-9]{22})/) || u.match(/spotify:track:([A-Za-z0-9]{22})/);
     if (m) return { src: 'sp', vid: m[1], id: 'sp:' + m[1] };
-    if (/spotify\.com\/(?:intl-[a-z-]+\/)?(album|playlist|artist)/.test(u)) return { err: 'Esse link é de álbum, playlist ou artista. Cole o link de uma música.' };
+    if (/spotify\.com\/(?:intl-[a-z-]+\/)?(album|playlist|artist)/.test(u)) return { err: 'Playlist e álbum do Spotify não dá para importar. Use uma playlist do YouTube, ou cole as músicas uma a uma.' };
     if (/spotify\.link|spotify\.app\.link/.test(u)) return { err: 'Link curto do Spotify: abra ele no navegador e copie o endereço completo (open.spotify.com/track/…).' };
     return { err: 'Não reconheci o link. Use um link do YouTube ou de uma música do Spotify.' };
   }
@@ -262,9 +264,69 @@
     } catch (e) { return null; }
   }
 
+  /* ---------- playlist do YouTube ---------- */
+  async function playlistIds(list) {
+    const YT = await ytAPI();
+    const div = document.createElement('div');
+    div.style.cssText = 'position:fixed;left:-400px;top:0;width:220px;height:220px';
+    const inner = document.createElement('div'); div.appendChild(inner); document.body.appendChild(div);
+    return new Promise(res => {
+      let done = false, p;
+      const finish = ids => { if (done) return; done = true; try { p.destroy(); } catch (e) {} div.remove(); res(ids || []); };
+      const tryGet = () => { const ids = p && p.getPlaylist ? p.getPlaylist() : null; if (ids && ids.length) finish(ids); };
+      p = new YT.Player(inner, {
+        width: 220, height: 220,
+        playerVars: { listType: 'playlist', list, origin: location.origin },
+        events: {
+          onReady: () => { try { p.cuePlaylist({ listType: 'playlist', list }); } catch (e) {} setTimeout(tryGet, 800); },
+          onStateChange: tryGet,
+          onError: () => setTimeout(() => { tryGet(); finish([]); }, 500)
+        }
+      });
+      const iv = setInterval(() => { if (done) return clearInterval(iv); tryGet(); }, 700);
+      setTimeout(() => { clearInterval(iv); tryGet(); finish([]); }, 15000);
+    });
+  }
+  async function importPlaylist(list, toQueue) {
+    toast('Lendo a playlist…', 15000);
+    let ids = [];
+    try { ids = await playlistIds(list); } catch (e) {}
+    ids = [...new Set(ids)];
+    if (!ids.length) { toast('Não consegui ler essa playlist. Ela precisa ser pública ou não listada.', 6000); return; }
+    $('#toast').hidden = true;
+    modal(`<h3>Playlist com ${ids.length} vídeos</h3><p>As letras e os títulos chegam aos poucos, em segundo plano. Os acordes, como sempre, dependem de ouvir (Preparar acordes ou o celular preparador).</p>
+      <div class="acts"><button class="ghost" data-a="x">Cancelar</button><button class="ghost" data-a="lib">Só salvar nas minhas músicas</button><button class="primary" data-a="q">Pôr tudo na fila</button></div>`,
+      (b, close) => {
+        b.querySelector('[data-a=x]').onclick = close;
+        b.querySelector('[data-a=lib]').onclick = () => { close(); addMany(ids, false); };
+        b.querySelector('[data-a=q]').onclick = () => { close(); addMany(ids, true); };
+      });
+  }
+  async function addMany(ids, toQueue) {
+    const q = getQ(); const fresh = [];
+    for (const vid of ids) {
+      const id = 'yt:' + vid;
+      let s = await store.get(id).catch(() => null);
+      if (!s) { s = { id, src: 'yt', vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() }; await store.put(s); }
+      if (toQueue && !q.includes(id)) q.push(id);
+      if (!s.title || !s.lyr) fresh.push(s);
+    }
+    if (toQueue) setQ(q);
+    renderLib();
+    toast(`${ids.length} músicas ${toQueue ? 'na fila' : 'salvas'}. Buscando títulos e letras…`, 5000);
+    for (const s of fresh) {
+      await prepareMeta(s, null);
+      const cur = await store.get(s.id).catch(() => null);
+      if (cur) { cur.title = cur.title || s.title; cur.cover = cur.cover || s.cover; cur.query = s.query; if (!cur.lyr) { cur.lyr = s.lyr; cur.offset = s.offset; cur.autoPicked = s.autoPicked; } await store.put(cur); }
+      renderLib(); queueChanged();
+      await new Promise(r => setTimeout(r, 400));
+    }
+  }
+
   /* ---------- abrir música ---------- */
   async function openLink(raw) {
     const p = parseLink(raw);
+    if (p.pl) { importPlaylist(p.pl, true); return; }
     if (p.err) { toast(p.err, 5000); return; }
     let s = await store.get(p.id).catch(() => null);
     if (!s) s = { id: p.id, src: p.src, vid: p.vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() };
@@ -831,6 +893,7 @@
   function queueChanged() { if (mirror) mirror.qKey = ''; }
   async function addToQueue(raw, by) {
     const p = parseLink(raw);
+    if (p.pl) { if (!by) importPlaylist(p.pl, true); return; }
     if (p.err) { if (!by) toast(p.err, 5000); return; }
     let s = await store.get(p.id).catch(() => null);
     if (!s) s = { id: p.id, src: p.src, vid: p.vid, title: '', query: '', lyr: null, offset: 0, chords: [], key: null, tr: 0, simple: false, frames: {}, onset: {}, grid: null, edited: false, dur: 0, cover: '', updated: Date.now() };
