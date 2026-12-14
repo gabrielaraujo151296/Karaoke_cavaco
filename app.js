@@ -1206,34 +1206,43 @@
     let S = null, clk = null, li = -2, Q = null;
     const pre = 'kcavaco/v1/' + code + '/';
     const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
+    const send = (url, by) => {
+      cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
+      $('#sg-link').value = '';
+      toast('Pedido enviado. Entra na fila em instantes.');
+    };
+    $('#sg-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const url = $('#sg-link').value.trim();
+      const pl = parseLink(url);
+      if (!url) { $('#sg-link').focus(); return; }
+      if (pl.err) { toast(pl.err, 5000); return; }
+      let nm = null; try { nm = localStorage.getItem('kc-nome'); } catch (e) {}
+      if (nm !== null) { send(url, nm); return; }
+      // na primeira vez, pergunta o nome (opcional)
+      modal(`<h3>Seu nome</h3><p>Aparece na fila como quem pediu. É opcional e fica lembrado.</p><input id="gn" maxlength="30" placeholder="Seu nome">
+        <div class="acts"><button class="ghost" data-a="none">Sem nome</button><button class="primary" data-a="ok">Pedir</button></div>`,
+        (bx, close) => {
+          const go = by => { try { localStorage.setItem('kc-nome', by); } catch (e) {} close(); send(url, by); };
+          bx.querySelector('[data-a=ok]').onclick = () => go(bx.querySelector('#gn').value.trim());
+          bx.querySelector('[data-a=none]').onclick = () => go('');
+          bx.querySelector('#gn').focus();
+        });
+    });
+    $('#sg-paste').addEventListener('click', async () => { try { $('#sg-link').value = await navigator.clipboard.readText(); } catch (e) { $('#sg-link').focus(); } });
     const openQueue = () => {
       let nm = ''; try { nm = localStorage.getItem('kc-nome') || ''; } catch (e) {}
-      modal(`<h3>Fila da roda</h3><div class="res" id="gq">${qList()}</div>
-        <form id="gf" class="res"><label for="gl">Pedir música: cole o link do YouTube ou do Spotify</label>
-        <div class="row"><input id="gl" type="url" inputmode="url" placeholder="https://youtu.be/…"><button type="button" class="ghost" id="gp">Colar</button></div>
-        <input id="gn" placeholder="Seu nome (opcional)" value="${esc(nm)}" maxlength="30">
-        <button class="primary">Pôr na fila</button></form>
-        <div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
+      modal(`<h3>Fila da roda</h3><p class="hint">Use as setas para mudar a ordem.</p><div class="res" id="gq">${qList()}</div>
+        <label for="gn2">Seu nome nos pedidos</label><input id="gn2" placeholder="Seu nome (opcional)" value="${esc(nm)}" maxlength="30">
+        <div class="acts"><button class="primary" data-a="x">Fechar</button></div>`,
         (bx, close) => {
-          bx.querySelector('[data-a=x]').onclick = close;
+          bx.querySelector('[data-a=x]').onclick = () => { try { localStorage.setItem('kc-nome', bx.querySelector('#gn2').value.trim()); } catch (e) {} close(); };
           bx.querySelector('#gq').addEventListener('click', e => {
             const m = e.target.closest('[data-mv]'); if (!m || m.disabled) return;
             cli.publish(pre + 'move', JSON.stringify({ id: m.dataset.id, d: +m.dataset.mv, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
-            // mostra na hora; a fila oficial chega em seguida
             const i = Q.list.findIndex(x => x.id === m.dataset.id), k = i + +m.dataset.mv;
             if (i >= 0 && k >= 0 && k < Q.list.length) { [Q.list[i], Q.list[k]] = [Q.list[k], Q.list[i]]; bx.querySelector('#gq').innerHTML = qList(); }
           });
-          bx.querySelector('#gp').onclick = async () => { try { bx.querySelector('#gl').value = await navigator.clipboard.readText(); } catch (e) { bx.querySelector('#gl').focus(); } };
-          bx.querySelector('#gf').onsubmit = e => {
-            e.preventDefault();
-            const url = bx.querySelector('#gl').value.trim(), by = bx.querySelector('#gn').value.trim();
-            const pl = parseLink(url);
-            if (pl.err) { toast(pl.err, 5000); return; }
-            try { localStorage.setItem('kc-nome', by); } catch (e) {}
-            cli.publish(pre + 'add', JSON.stringify({ url, by, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
-            bx.querySelector('#gl').value = '';
-            toast('Pedido enviado. Aparece na fila em instantes.');
-          };
         });
     };
     $('#sg-q').addEventListener('click', openQueue);
@@ -1241,7 +1250,7 @@
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
       if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
       if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }
-      if (topic === pre + 'queue') { Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); }
+      if (topic === pre + 'queue') { Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); $('#sg-q').textContent = 'Ver fila' + (Q.list.length ? ' (' + Q.list.length + ')' : ''); }
     }, s => { st.textContent = s === 'ok' ? 'Conectado' : 'Reconectando…'; if (s === 'ok') cli.subscribe(pre + '#', { qos: 1 }); });
     const drawSong = () => {
       $('#sg-title').textContent = S.title || 'Música';

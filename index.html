@@ -94,9 +94,14 @@
 </main>
 
 <main id="singer" class="sing" hidden>
-  <header><b id="sg-title">Karaokê do cavaco</b><span id="sg-st">Conectando…</span></header>
+  <header>
+    <div class="sghead"><b id="sg-title">Karaokê do cavaco</b><span id="sg-st">Conectando…</span></div>
+    <form id="sg-form" class="sgform">
+      <div class="row"><input id="sg-link" type="url" inputmode="url" autocomplete="off" placeholder="Cole o link do YouTube ou Spotify"><button type="button" id="sg-paste" class="ghost">Colar</button></div>
+      <div class="sgbtns"><button class="primary" type="submit">Pedir música</button><button type="button" id="sg-q" class="ghost">Ver fila</button></div>
+    </form>
+  </header>
   <div id="sg-lines" class="sglines"><p class="sgwait">Esperando o cavaco abrir uma música…</p></div>
-  <button id="sg-q" class="primary sgq">Fila / pedir música</button>
 </main>
 
 <main id="prepview" class="view prepv" hidden>
