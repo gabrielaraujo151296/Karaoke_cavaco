@@ -584,7 +584,7 @@
       }
     }
     if (mode === 'mark') updateMarkBanner();
-    if (roda.on) rodaTick(t);
+    if (roda.on) { rodaTick(t); if (performance.now() - (rodaSave.at || 0) > 3000) { rodaSave.at = performance.now(); rodaSave(); } }
     if (mirror) mirrorTick(t);
     if (player && player.kind === 'ext') { const s = fmt(t); if ($('#x-time').textContent !== s) $('#x-time').textContent = s; }
   }
@@ -846,6 +846,7 @@
   }
   function exitRoda() {
     if (!roda.on) return;
+    rodaSave();
     roda.on = false; document.body.classList.remove('roda', 'gridv'); $('#rodabar').hidden = true; $('#rodaview').hidden = true; $('#r-nextsong').hidden = true;
     if (roda.lock) { roda.lock.release().catch(() => {}); roda.lock = null; }
     $('#rq').hidden = true;
@@ -971,6 +972,7 @@
         <button data-a="mirror">Espelhar letra para o cantor</button>
         ${q.length ? `<button data-a="queue">Fila (${q.length} músicas)</button><button data-a="shuf">Embaralhar a fila</button>` : ''}
         ${qi >= 0 && qi + 1 < q.length ? '<button data-a="next">Pular para a próxima da fila</button>' : ''}
+        ${qi > 0 ? '<button data-a="first">Voltar para o começo da fila</button>' : ''}
       </div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
@@ -980,6 +982,7 @@
         const qb = b.querySelector('[data-a=queue]'); if (qb) qb.onclick = () => { close(); queuePicker(); };
         const sb = b.querySelector('[data-a=shuf]'); if (sb) sb.onclick = () => { close(); shuffleQueue(); };
         const nb = b.querySelector('[data-a=next]'); if (nb) nb.onclick = () => { close(); nextInQueue(); };
+        const fb = b.querySelector('[data-a=first]'); if (fb) fb.onclick = async () => { close(); const s = await store.get(getQ()[0]); if (!s) return; await openSong(s, false, true); if (!roda.on) await enterRoda(true); roda.base = 0; roda.start = performance.now(); updRoda(); rodaQueue(); };
       });
   }
   function barAdjust() {
@@ -1277,11 +1280,20 @@
     b.querySelector('[data-p=stop]').onclick = () => { if (prep) prep.stop = true; };
     b.querySelector('[data-p=skip]').onclick = () => { if (prep) prep.err = true; };
   }
+  function rodaSaved() { try { const v = JSON.parse(localStorage.getItem('kc-roda') || 'null'); return v && typeof v.id === 'string' && isFinite(v.t) ? v : null; } catch (e) { return null; } }
+  function rodaSave() { if (!roda.on || !song) return; try { localStorage.setItem('kc-roda', JSON.stringify({ id: song.id, t: Math.round(now() * 10) / 10 })); } catch (e) {} }
   async function startQueueRoda() {
     const q = getQ(); if (!q.length) { toast('A fila está vazia.'); return; }
-    const s = await store.get(q[0]); if (!s) return;
+    // continua na última música que estava tocando (se ainda estiver na fila)
+    const id = curQ && q.includes(curQ) ? curQ : q[0];
+    const s = await store.get(id) || await store.get(q[0]); if (!s) return;
     await openSong(s, false);
     await enterRoda(true);
+    const sv = rodaSaved();
+    if (sv && sv.id === s.id && sv.t > 5 && (!songEnd(s) || sv.t < songEnd(s) - 5)) {
+      roda.base = Math.max(0, sv.t - 3); roda.start = performance.now(); lastLine = -2; rvDirty = true;
+      toast('Continuando de onde parou (' + fmt(roda.base) + '). Toque num compasso ou numa linha para mudar.', 5000);
+    }
   }
 
   /* ---------- espelhar para o cantor (MQTT público) ---------- */
@@ -1464,6 +1476,55 @@
     }
   }
 
+  /* ---------- medidor de ruído (preparador) ---------- */
+  const meter = { on: false, lvl: -90, amb: null, mus: null, recent: [] };
+  async function startMeter() {
+    if (meter.on) return true;
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+      const an = ctx.createAnalyser(); an.fftSize = 2048; ctx.createMediaStreamSource(st).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      meter.on = true; $('#pv-meter').hidden = false; $('#pv-mbtn').hidden = true;
+      setInterval(() => {
+        an.getFloatTimeDomainData(buf);
+        let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
+        const db = Math.max(-90, 10 * Math.log10(s / buf.length + 1e-12));
+        meter.lvl = meter.lvl * 0.6 + db * 0.4;
+        const playing = !!(player && player.playing());
+        if (playing) meter.mus = meter.mus == null ? db : meter.mus * 0.97 + db * 0.03;
+        else {
+          // ruído de fundo: o nível típico dos últimos 4 s (ignora uma batida ou outra)
+          meter.recent.push(db); if (meter.recent.length > 40) meter.recent.shift();
+          const srt = meter.recent.slice().sort((x, y) => x - y);
+          meter.amb = srt[Math.floor(srt.length * 0.5)];
+        }
+        drawMeter(playing);
+      }, 100);
+      return true;
+    } catch (e) { toast('Não consegui usar o microfone para medir o ruído.', 5000); return false; }
+  }
+  function drawMeter(playing) {
+    const pct = v => Math.max(0, Math.min(100, (v + 80) / 60 * 100));
+    $('#pv-needle').style.left = pct(meter.lvl) + '%';
+    if (meter.amb != null) $('#pv-amb').style.left = pct(meter.amb) + '%';
+    const amb = meter.amb, el = $('#pv-mtxt');
+    let cls = '', txt = '';
+    if (playing && meter.mus != null && amb != null) {
+      const m = meter.mus - amb;
+      cls = m >= 20 ? 'g' : m >= 12 ? 'y' : 'r';
+      txt = `Música ${m >= 0 ? m.toFixed(0) : 0} dB acima do ruído: ` + (m >= 20 ? 'ótimo.' : m >= 12 ? 'dá, mas suba o volume ou afaste da roda.' : 'ruim, a cifra vai errar. Volume no máximo e lugar mais quieto.');
+    } else if (amb != null && amb <= -85) {
+      cls = 'y'; txt = 'Quase nenhum som chegando. Bata palmas perto do celular: se o ponteiro não mexer, o microfone não está funcionando.';
+    } else if (amb != null) {
+      cls = amb < -52 ? 'g' : amb < -42 ? 'y' : 'r';
+      txt = `Ruído do ambiente ${amb.toFixed(0)} dB: ` + (amb < -52 ? 'silencioso, ótimo.' : amb < -42 ? 'aceitável; com o volume alto deve dar.' : 'barulhento demais. Leve para outro lugar.');
+    }
+    if (el.textContent !== txt) el.textContent = txt;
+    el.className = 'mtxt ' + cls;
+  }
+
   /* ---------- celular preparador ---------- */
   async function preparerMode(code, b) {
     document.querySelectorAll('.view').forEach(v => { v.hidden = true; });
@@ -1488,12 +1549,14 @@
       if (running && !song) loop();
       if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
     }, s => { if (s === 'ok') cli.subscribe(pre + 'queue', { qos: 1 }); else if (!running) say('Conectando…'); });
+    $('#pv-mbtn').onclick = () => startMeter();
     pv.querySelectorAll('[data-rate]').forEach(x => x.onclick = () => { rate = +x.dataset.rate; pv.querySelectorAll('[data-rate]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     let lock = null;
     $('#pv-start').onclick = async () => {
       if (running) { running = false; if (prep) prep.stop = true; $('#pv-start').textContent = 'Começar'; return; }
       // libera o microfone com o toque (pedido do Chrome)
       try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); } catch (e) { say('Sem permissão para o microfone.'); return; }
+      startMeter();
       try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
       running = true; $('#pv-start').textContent = 'Parar'; loop();
     };
@@ -1508,6 +1571,7 @@
       const box = $('#playerbox'); box.className = 'playerbox ' + song.src; box.innerHTML = '<div id="player"></div>';
       try { player = await withTimeout(song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid), 25000, 'player'); } catch (e) { player = null; addLog('O player não abriu: ' + item.t); }
       if (player) {
+        if (meter.on) { say('Medindo o ruído antes de ' + item.t + '…'); meter.recent = []; meter.mus = null; await new Promise(r => setTimeout(r, 2500)); }
         if (rate !== 1) player.setRate(rate);
         player.seek(0);
         await startListen(true);
@@ -1528,7 +1592,8 @@
       const ok = !prep.err && realChords(song) > 2;
       if (ok) {
         cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur, rate, cov: coverage() }), { qos: 1 });
-        addLog('Pronta: ' + item.t + ' (' + song.chords.length + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + ')');
+        const mg = meter.on && meter.mus != null && meter.amb != null ? Math.round(meter.mus - meter.amb) : null;
+        addLog('Pronta: ' + item.t + ' (' + realChords(song) + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + (mg != null ? ', margem ' + mg + ' dB' + (mg < 12 ? ' — pode ter erros' : '') : '') + ')');
       } else addLog((prep.stop || !running ? 'Parada: ' : 'Não deu: ') + item.t);
       if (player) { player.destroy(); player = null; }
       song = null; prep = null;
@@ -1664,6 +1729,7 @@
     $('#queue').innerHTML = q.length ? q.map((id, i) => { const s = byId[id]; return `<li><button class="open" data-id="${esc(id)}"><span>${i + 1}. ${esc(s.title || 'Buscando…')}${id === curQ ? ' · <b class="st">atual</b>' : ''}</span><small>${s.by ? 'pedida por ' + esc(s.by) + ' · ' : ''}${s.lyr ? 'letra ok' : 'sem letra'} · ${chordLabel(s)}</small></button><button class="mv" data-up="${i}" aria-label="Subir">&#8593;</button><button class="mv" data-rm="${i}" aria-label="Tirar da fila">&#215;</button></li>`; }).join('')
       : '<li class="empty">Fila vazia. Cole um link e toque em Pôr na fila, ou use + fila nas suas músicas.</li>';
     $('#q-roda').disabled = $('#q-shuffle').disabled = !q.length;
+    $('#q-roda').textContent = curQ && q.indexOf(curQ) > 0 ? 'Continuar a roda' : 'Começar a roda';
     $('#q-prep').disabled = !all.length;
     const list = all.sort((a, b) => b.updated - a.updated);
     const ul = $('#lib');
