@@ -6,10 +6,74 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const fmt = t => { t = Math.max(0, Math.round(t || 0)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
 
+  /* ---------- robustez ---------- */
+  // erros inesperados: avisa uma vez e guarda os últimos para diagnóstico
+  let lastReport = 0;
+  function report(e) {
+    const m = (e && (e.message || e.reason && e.reason.message)) || String(e || 'erro');
+    try { const l = JSON.parse(localStorage.getItem('kc-erros') || '[]'); l.unshift(new Date().toISOString().slice(0, 19) + ' ' + String(m).slice(0, 200)); localStorage.setItem('kc-erros', JSON.stringify(l.slice(0, 20))); } catch (x) {}
+    if (Date.now() - lastReport > 20000) { lastReport = Date.now(); try { toast('Algo deu errado, mas o app continua: ' + String(m).slice(0, 80), 5000); } catch (x) {} }
+  }
+  window.addEventListener('error', e => { if (e && e.message && !/Script error/.test(e.message)) report(e.error || e.message); });
+  window.addEventListener('unhandledrejection', e => { const r = e && e.reason; if (r && r.name === 'AbortError') return; report(r || 'erro'); });
+  // busca com prazo: internet ruim não pode travar nada
+  function fetchT(url, ms) {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} }, ms || 9000);
+    return fetch(url, ac ? { signal: ac.signal } : undefined).finally(() => clearTimeout(t));
+  }
+  function withTimeout(pr, ms, msg) {
+    return new Promise((res, rej) => { const t = setTimeout(() => rej(new Error(msg || 'tempo esgotado')), ms); pr.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); }); });
+  }
+  const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+  const QS = ['', 'm', '7', 'm7', 'dim'];
+  function cleanChords(arr) {
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(c => c && isFinite(c.t) && Number.isInteger(c.r) && c.r >= -1 && c.r < 12)
+      .map(c => ({ t: +c.t, r: c.r, q: QS.includes(c.q) ? c.q : '' })).sort((x, y) => x.t - y.t).slice(0, 3000);
+  }
+  function cleanKey(k) { return k && Number.isInteger(k.r) && k.r >= 0 && k.r < 12 ? { r: k.r, minor: !!k.minor } : null; }
+  function cleanGrid(g) {
+    if (!g || !Array.isArray(g.beats)) return null;
+    const beats = g.beats.filter(b => isFinite(b)).map(Number).slice(0, 6000);
+    if (beats.length < 8) return null;
+    for (let i = 1; i < beats.length; i++) if (!(beats[i] > beats[i - 1])) return null;
+    return { beats, bpm: num(g.bpm, 0), ph: Number.isInteger(g.ph) ? ((g.ph % 4) + 4) % 4 : 0 };
+  }
+  function cleanLyr(l) {
+    if (!l || !Array.isArray(l.lines)) return null;
+    const lines = l.lines.filter(x => x && typeof x === 'object').map(x => ({ t: x.t == null || !isFinite(x.t) ? null : +x.t, text: String(x.text == null ? '' : x.text).slice(0, 500) })).slice(0, 2000);
+    const synced = !!l.synced && lines.every(x => x.t != null);
+    return { id: l.id, name: String(l.name || ''), artist: String(l.artist || ''), dur: num(l.dur, 0), synced, lines };
+  }
+  // música lida do celular: completa campos que versões antigas não tinham e descarta lixo
+  function normSong(s) {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string') return null;
+    if (!/^(yt|sp):/.test(s.id) || typeof s.vid !== 'string') return null;
+    s.src = s.id.slice(0, 2);
+    s.title = typeof s.title === 'string' ? s.title : '';
+    s.chords = cleanChords(s.chords);
+    s.key = cleanKey(s.key);
+    s.grid = cleanGrid(s.grid);
+    s.lyr = cleanLyr(s.lyr);
+    s.frames = s.frames && typeof s.frames === 'object' ? s.frames : {};
+    s.onset = s.onset && typeof s.onset === 'object' ? s.onset : {};
+    s.tr = Number.isInteger(s.tr) ? Math.max(-11, Math.min(11, s.tr)) : 0;
+    s.offset = num(s.offset, 0); s.dur = Math.max(0, num(s.dur, 0));
+    s.simple = !!s.simple; s.edited = !!s.edited;
+    s.cover = typeof s.cover === 'string' ? s.cover : '';
+    s.updated = num(s.updated, 0);
+    if (s.barAdj && typeof s.barAdj === 'object') s.barAdj = { shift: Number.isInteger(s.barAdj.shift) ? s.barAdj.shift : 0, bpb: s.barAdj.bpb === 2 ? 2 : 4 }; else s.barAdj = null;
+    delete s.ready;
+    return s;
+  }
+  const realChords = s => (s.chords || []).filter(c => c.r >= 0).length;
+
   /* ---------- armazenamento (IndexedDB) ---------- */
   const store = (() => {
     let p;
     const db = () => p || (p = new Promise((res, rej) => {
+      if (typeof indexedDB === 'undefined') { rej(new Error('sem armazenamento')); return; }
       const r = indexedDB.open('karaoke-cavaco', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('songs', { keyPath: 'id' });
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
@@ -18,7 +82,12 @@
       const t = d.transaction('songs', mode); const r = fn(t.objectStore('songs'));
       t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error);
     }));
-    return { get: id => tx('readonly', s => s.get(id)), put: o => tx('readwrite', s => s.put(plain(o))), del: id => tx('readwrite', s => s.delete(id)), all: () => tx('readonly', s => s.getAll()) };
+    return {
+      get: id => tx('readonly', s => s.get(id)).then(normSong),
+      put: o => tx('readwrite', s => s.put(plain(o))),
+      del: id => tx('readwrite', s => s.delete(id)),
+      all: () => tx('readonly', s => s.getAll()).then(l => (l || []).map(normSong).filter(Boolean))
+    };
   })();
 
   /* ---------- estado ---------- */
@@ -191,11 +260,11 @@
     try {
       if (s.src === 'sp') {
         let j = null;
-        try { const r = await fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent('https://open.spotify.com/track/' + s.vid)); if (r.ok) j = await r.json(); } catch (e) {}
-        if (!j) { const r = await fetch('https://noembed.com/embed?url=' + encodeURIComponent('https://open.spotify.com/track/' + s.vid)); if (r.ok) j = await r.json(); }
+        try { const r = await fetchT('https://open.spotify.com/oembed?url=' + encodeURIComponent('https://open.spotify.com/track/' + s.vid), 6000); if (r.ok) j = await r.json(); } catch (e) {}
+        if (!j) { const r = await fetchT('https://noembed.com/embed?url=' + encodeURIComponent('https://open.spotify.com/track/' + s.vid), 6000); if (r.ok) j = await r.json(); }
         if (j && j.title) return { title: j.title, author: '', thumb: j.thumbnail_url || '' };
       } else {
-        const r = await fetch('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + s.vid));
+        const r = await fetchT('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + s.vid), 6000);
         if (r.ok) { const j = await r.json(); if (j.title) return { title: j.title, author: j.author_name || '', thumb: 'https://i.ytimg.com/vi/' + s.vid + '/hqdefault.jpg' }; }
       }
     } catch (e) {}
@@ -208,7 +277,7 @@
     return (a + ' ' + t).trim();
   }
   async function searchLyrics(q) {
-    const r = await fetch('https://lrclib.net/api/search?q=' + encodeURIComponent(q));
+    const r = await fetchT('https://lrclib.net/api/search?q=' + encodeURIComponent(q), 8000);
     if (!r.ok) throw new Error('lrclib ' + r.status);
     const j = await r.json();
     return Array.isArray(j) ? j.filter(x => !x.instrumental && (x.syncedLyrics || x.plainLyrics)) : [];
@@ -254,7 +323,7 @@
     const parts = [];
     if (song.lyr) parts.push((song.lyr.artist ? song.lyr.artist + ' · ' : '') + (song.lyr.synced ? 'letra sincronizada' : 'letra sem tempo'));
     else parts.push('sem letra');
-    parts.push(song.chords.length ? song.chords.length + ' acordes' : 'acordes ainda não ouvidos');
+    parts.push(realChords(song) ? realChords(song) + ' acordes' : 'acordes ainda não ouvidos');
     return parts.join(' · ');
   }
 
@@ -357,7 +426,12 @@
     if (!prep && getQ().includes(song.id)) setCurQ(song.id);
     rvDirty = true;
     // player
-    const pp = (song.ext ? Promise.resolve(makeExt()) : song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)).then(pl => { if (!player || player.kind !== 'ext') player = pl; onMediaState(); updExt(); return pl; })
+    const mine = song;
+    const pp = withTimeout(song.ext ? Promise.resolve(makeExt()) : song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid), 25000, 'player')
+      .then(pl => {
+        if (song !== mine) { try { pl.destroy(); } catch (e) {} return null; } // abriu outra música nesse meio-tempo
+        if (!player || player.kind !== 'ext') player = pl; onMediaState(); updExt(); return pl;
+      })
       .catch(() => { toast('Não consegui carregar o player. Confira a internet.', 5000); return null; });
     songReady = pp;
     // título e letra
@@ -430,7 +504,7 @@
     const el = $('#sheet');
     const L = song.lyr;
     let h = '';
-    if (!song.chords.length) h += `<p class="note">Os acordes aparecem depois que o app ouvir a música. Toque em <b>Ouvir acordes</b>, deixe o volume alto e o celular perto do alto-falante. Dá para ouvir só um trecho e completar depois.</p>`;
+    if (!realChords(song)) h += `<p class="note">Os acordes aparecem depois que o app ouvir a música. Toque em <b>Ouvir acordes</b>, deixe o volume alto e o celular perto do alto-falante. Dá para ouvir só um trecho e completar depois.</p>`;
     if (L && !L.synced) {
       if (song.chords.length) h += `<div class="strip">${song.chords.map((c, k) => c.r < 0 ? '' : `<b class="ch" data-k="${k}">${esc(cname(c))}</b>`).join('')}</div>`;
       h += `<p class="note">Esta letra veio sem tempo. Use <b>Marcar linhas</b> para sincronizar e ver os acordes em cima da letra.</p>`;
@@ -475,8 +549,12 @@
     for (let i = 0; i < ch.length && ch[i].t <= t + 0.05; i++) k = i;
     return k;
   }
+  let tickErr = 0;
   function tick() {
     requestAnimationFrame(tick);
+    try { tickBody(); } catch (e) { if (Date.now() - tickErr > 30000) { tickErr = Date.now(); report(e); } }
+  }
+  function tickBody() {
     if (!song || $('#song').hidden) return;
     const t = now();
     // acorde atual e próximo
@@ -521,7 +599,9 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     } catch (e) { toast('Sem permissão para o microfone. Libere nas configurações do site.', 5000); return; }
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    let ctx;
+    try { ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e) { stream.getTracks().forEach(t => t.stop()); toast('Não consegui abrir o áudio do celular. Feche outros apps de áudio e tente de novo.', 6000); return; }
     if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
     const src = ctx.createMediaStreamSource(stream);
     const rate = (player && player.rate) || 1;
@@ -657,8 +737,10 @@
     if (mode === 'edit') {
       if (chEl) {
         const k = +chEl.dataset.k;
-        picker('Corrigir acorde', song.chords[k], c => { song.chords[k].r = c.r; song.chords[k].q = c.q; song.edited = true; save(); renderSheet(); },
-          () => { song.chords.splice(k, 1); song.edited = true; save(); renderSheet(); });
+        if (!song.chords[k]) { renderSheet(); return; }
+        const target = song.chords[k];
+        picker('Corrigir acorde', target, c => { target.r = c.r; target.q = c.q; song.edited = true; save(); renderSheet(); },
+          () => { const i = song.chords.indexOf(target); if (i >= 0) song.chords.splice(i, 1); song.edited = true; save(); renderSheet(); });
         return;
       }
       if (add) {
@@ -922,7 +1004,7 @@
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id)));
     if (refresh && !document.getElementById('qpick')) return;
-    modal(`<h3>Fila</h3><div class="res" id="qpick">${songs.map((s, i) => s ? `<button data-i="${i}">${i + 1}. ${esc(s.title || 'Sem título')}${s.id === song.id ? ' · tocando' : ''}<br><small>${s.chords.length ? 'com acordes' : 'sem acordes'}</small></button>` : '').join('')}</div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
+    modal(`<h3>Fila</h3><div class="res" id="qpick">${songs.map((s, i) => s ? `<button data-i="${i}">${i + 1}. ${esc(s.title || 'Sem título')}${s.id === song.id ? ' · tocando' : ''}<br><small>${realChords(s) ? 'com acordes' : 'sem acordes'}</small></button>` : '').join('')}</div><div class="acts"><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelectorAll('[data-i]').forEach(x => x.onclick = async () => { close(); const s = songs[+x.dataset.i]; await openSong(s, false, true); if (!roda.on) await enterRoda(true); roda.base = 0; roda.start = performance.now(); updRoda(); rodaQueue(); });
@@ -969,7 +1051,13 @@
     setQ(head.concat(rest)); lastIns = null; renderLib();
     toast(ci >= 0 ? 'Fila embaralhada (a que está tocando ficou no lugar).' : 'Fila embaralhada.');
   }
-  function getQ() { try { return JSON.parse(localStorage.getItem('kc-fila') || '[]'); } catch (e) { return []; } }
+  function getQ() {
+    try {
+      const v = JSON.parse(localStorage.getItem('kc-fila') || '[]');
+      if (!Array.isArray(v)) return [];
+      return [...new Set(v.filter(x => typeof x === 'string' && /^(yt|sp):[\w-]+$/.test(x)))];
+    } catch (e) { return []; }
+  }
   function setQ(q) { try { localStorage.setItem('kc-fila', JSON.stringify(q)); } catch (e) {} queueChanged(); }
   function queueChanged() { if (mirror) mirror.qKey = ''; clearTimeout(queueChanged.t); queueChanged.t = setTimeout(rodaQueue, 150); }
   // faixa da fila no modo roda + lista aberta + botão "Próxima", sempre atualizados
@@ -982,7 +1070,7 @@
     if (!roda.on) return;
     el.hidden = false;
     el.innerHTML = next.length
-      ? '<span class="lbl">Fila</span>' + songs.map((s, i) => `<span class="it${i ? '' : ' n1'}">${i ? '' : '<b>Próxima:</b> '}${esc(s.title || 'Buscando…')}${s.chords.length ? '' : ' <i>sem acordes</i>'}</span>`).join('') + (next.length > 3 ? `<span class="it">+${next.length - 3}</span>` : '')
+      ? '<span class="lbl">Fila</span>' + songs.map((s, i) => `<span class="it${i ? '' : ' n1'}">${i ? '' : '<b>Próxima:</b> '}${esc(s.title || 'Buscando…')}${realChords(s) ? '' : ' <i>sem acordes</i>'}</span>`).join('') + (next.length > 3 ? `<span class="it">+${next.length - 3}</span>` : '')
       : '<span class="lbl">Fila</span><span class="it">Nenhuma música depois desta.</span>';
     const nb = $('#r-nextsong');
     if (songs[0]) nb.textContent = 'Próxima: ' + (songs[0].title || 'música');
@@ -1048,6 +1136,10 @@
     return enqueue(s, by, n, force);
   }
   async function enqueue(s, by, n, force) {
+    try { return await enqueueInner(s, by, n, force); }
+    catch (e) { report(e); if (by) reply(n, { st: 'err', msg: 'Deu um erro no celular do cavaco. Tente de novo.' }); else toast('Não consegui pôr na fila. Tente de novo.'); }
+  }
+  async function enqueueInner(s, by, n, force) {
     // a mesma música (mesmo vídeo) ainda por tocar
     if (upcoming(getQ()).includes(s.id)) {
       const r = queueBump(s.id);
@@ -1096,7 +1188,7 @@
   let prep = null;
   // situação dos acordes de uma música
   function chordState(s) {
-    if (!s.chords || !s.chords.length) return 'none';
+    if (!realChords(s)) return 'none';
     if ((s.learnRate || 1) > 1.01) return 'fast';
     const cov = s.cov != null ? s.cov : (Object.keys(s.frames || {}).length ? coverage(s) : 100);
     if (s.dur && cov < 80) return 'part';
@@ -1134,8 +1226,19 @@
       });
   }
   async function prepQueue(rate, ids) {
+    if (prep) { toast('Já estou aprendendo músicas.'); return; }
     if (!ids || !ids.length) { toast('Nada pendente.'); return; }
     prep = { rate, stop: false, done: 0, skipped: 0 };
+    try { await prepQueueInner(rate, ids); }
+    catch (e) { report(e); }
+    finally {
+      const r = prep; prep = null;
+      if (r && r.lock) r.lock.release().catch(() => {});
+      $('#prepbar').hidden = true;
+      if (r) toast(r.stop ? 'Aprendizado interrompido.' : `Pronto: ${r.done} música(s) ouvidas${r.skipped ? ', ' + r.skipped + ' pulada(s)' : ''}.`, 6000);
+    }
+  }
+  async function prepQueueInner(rate, ids) {
     try { prep.lock = await navigator.wakeLock.request('screen'); } catch (e) {}
     history.pushState({ v: 'song' }, '', '#musica');
     for (let i = 0; i < ids.length && !prep.stop; i++) {
@@ -1147,6 +1250,7 @@
       await openSong(s, !s.lyr);
       prepBar(i, ids.length);
       const pl = await songReady;
+      if (prep.stop) break;
       if (!pl || pl.kind === 'ext' || prep.err) { prep.skipped++; prep.err = false; continue; }
       if (rate !== 1) pl.setRate(rate);
       pl.seek(0);
@@ -1163,13 +1267,9 @@
       }
       if (prep.err) { prep.skipped++; prep.err = false; }
       stopListen();
-      if (player) { player.pause(); if (rate !== 1) player.setRate(1); }
+      if (player) { try { player.pause(); if (rate !== 1) player.setRate(1); } catch (e) {} }
       prep.done++;
     }
-    const r = prep; prep = null;
-    if (r.lock) r.lock.release().catch(() => {});
-    $('#prepbar').hidden = true;
-    toast(r.stop ? 'Aprendizado interrompido.' : `Pronto: ${r.done} música(s) ouvidas${r.skipped ? ', ' + r.skipped + ' pulada(s)' : ''}.`, 6000);
   }
   function prepBar(i, n) {
     const b = $('#prepbar'); b.hidden = false;
@@ -1212,18 +1312,20 @@
         mirror.b = b;
         mirror.cli = connect(b, (topic, msg) => {
           let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
+          if (!j || typeof j !== 'object') return;
           if (topic.endsWith('/chords')) { receiveChords(j); return; }
           if (topic.endsWith('/move')) {
             if (!j || !j.id || (j.at && Date.now() - j.at > 60000)) return;
             if (!mirror.seen) mirror.seen = new Set();
             if (j.n && mirror.seen.has(j.n)) return; if (j.n) mirror.seen.add(j.n);
+            if (typeof j.id !== 'string') return;
             const q = getQ(), i = q.indexOf(j.id), k = i + (j.d < 0 ? -1 : 1);
             if (i < 0 || k < 0 || k >= q.length) return;
             [q[i], q[k]] = [q[k], q[i]]; setQ(q); renderLib();
             return;
           }
           if (!topic.endsWith('/add')) return;
-          if (!j || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
+          if (typeof j.url !== 'string' || !j.url || (j.at && Date.now() - j.at > 10 * 60 * 1000)) return;
           if (!mirror.seen) mirror.seen = new Set();
           const id = j.n || j.url; if (mirror.seen.has(id)) return; mirror.seen.add(id);
           addToQueue(String(j.url).slice(0, 300), String(j.by || 'Alguém da roda').slice(0, 30), String(j.n || '').slice(0, 20), !!j.force);
@@ -1285,10 +1387,12 @@
     if (!j || !j.id || !Array.isArray(j.chords) || !j.chords.length) return;
     const s = (song && song.id === j.id) ? song : await store.get(j.id).catch(() => null);
     if (!s) return;
-    if (s.edited && s.chords.length) return; // não apaga correções feitas à mão
-    s.chords = j.chords.filter(c => typeof c.t === 'number' && typeof c.r === 'number').map(c => ({ t: c.t, r: c.r, q: C.QLIST.includes(c.q) ? c.q : '' }));
-    s.key = j.key || s.key; s.grid = j.grid || s.grid; if (!s.dur && j.dur) s.dur = j.dur;
-    s.learnRate = j.rate || 1; s.cov = j.cov != null ? j.cov : 100;
+    if (s.edited && realChords(s)) return; // não apaga correções feitas à mão
+    const ch = cleanChords(j.chords);
+    if (!ch.filter(c => c.r >= 0).length) return;
+    s.chords = ch;
+    s.key = cleanKey(j.key) || s.key; s.grid = cleanGrid(j.grid) || s.grid; if (!s.dur && num(j.dur, 0) > 0) s.dur = j.dur;
+    s.learnRate = [1, 1.5, 2].includes(j.rate) ? j.rate : 1; s.cov = Math.max(0, Math.min(100, num(j.cov, 100)));
     if (s === song) { save(); renderSheet(); updateKey(); $('#s-sub').textContent = subText(); rvDirty = true; }
     else { s.updated = Date.now(); await store.put(s); }
     renderLib(); queueChanged();
@@ -1298,7 +1402,7 @@
     if (!mirror || !mirror.ok) return;
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
-    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: s.chords.length && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
+    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: realChords(s) && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
     mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: curQ || (song ? song.id : ''), list }), { retain: true, qos: 1 });
   }
   // imagem com a logo, o QR code e o link, para mandar no grupo da roda
@@ -1341,8 +1445,9 @@
     const L = song.lyr;
     const key = song.id + '|' + (song.offset || 0) + '|' + (L ? L.id + ':' + L.synced + ':' + L.lines.length + ':' + (L.lines[0] && L.lines[0].t) : '') + '|' + song.tr;
     const pre = 'kcavaco/v1/' + mirror.code + '/';
-    if (key !== mirror.songKey) {
-      mirror.songKey = key;
+    if (key !== mirror.songKey || performance.now() - (mirror.songAt || 0) > 10000) {
+      mirror.songKey = key; mirror.songAt = performance.now();
+      if (performance.now() - (mirror.qAt || 0) > 10000) { mirror.qAt = performance.now(); mirror.qKey = ''; }
       const lines = L ? L.lines.map(l => [L.synced ? Math.round((l.t + (song.offset || 0)) * 100) / 100 : null, l.text]) : [];
       mirror.cli.publish(pre + 'song', JSON.stringify({ id: song.id, title: song.title || '', key: song.key ? C.keyName(song.key, song.tr, flats()) : '', synced: !!(L && L.synced), lines }), { retain: true, qos: 1 });
       mirror.lastPub = 0;
@@ -1374,7 +1479,11 @@
     const tried = new Set();
     const cli = connectAny(b, (topic, msg) => {
       if (topic !== pre + 'queue') return;
-      try { Q = JSON.parse(msg.toString()); } catch (e) { return; }
+      let nq; try { nq = JSON.parse(msg.toString()); } catch (e) { return; }
+      if (!nq || !Array.isArray(nq.list)) return;
+      nq.list = nq.list.filter(x => x && typeof x === 'object' && typeof x.id === 'string').map(x => ({ id: x.id, t: String(x.t || 'Música').slice(0, 200), src: x.src, vid: x.vid, c: x.c ? 1 : 0, dur: num(x.dur, 0) }));
+      nq.cur = typeof nq.cur === 'string' ? nq.cur : '';
+      Q = nq;
       Q.list.forEach(x => { if (x.c) tried.delete(x.id); }); // cifra apagada depois volta a ser preparada
       if (running && !song) loop();
       if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
@@ -1390,18 +1499,19 @@
     };
     async function loop() {
       if (!running || song) return;
-      const item = Q && Q.list.find(x => !x.c && !tried.has(x.id) && x.id !== Q.cur);
+      const item = Q && Array.isArray(Q.list) && Q.list.find(x => x && !x.c && !tried.has(x.id) && x.id !== Q.cur && /^(yt|sp)$/.test(x.src) && typeof x.vid === 'string' && /^[\w-]{6,40}$/.test(x.vid));
       if (!item) { say('Tudo pronto. Esperando novas músicas na fila…'); return; }
       tried.add(item.id);
       song = { id: item.id, src: item.src, vid: item.vid, title: item.t, frames: {}, onset: {}, chords: [], key: null, grid: null, tr: 0, simple: false, lyr: null, offset: 0, edited: false, dur: item.dur || 0, updated: Date.now() };
       say('Ouvindo: ' + item.t);
       prep = { rate, stop: false, err: false };
       const box = $('#playerbox'); box.className = 'playerbox ' + song.src; box.innerHTML = '<div id="player"></div>';
-      try { player = await (song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid)); } catch (e) { player = null; }
+      try { player = await withTimeout(song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid), 25000, 'player'); } catch (e) { player = null; addLog('O player não abriu: ' + item.t); }
       if (player) {
         if (rate !== 1) player.setRate(rate);
         player.seek(0);
         await startListen(true);
+        if (!listen) { running = false; addLog('Microfone indisponível: preparo parado.'); }
         let still = 0, last = -1;
         while (listen && running && !prep.stop && !prep.err) {
           await new Promise(r => setTimeout(r, 1000));
@@ -1415,7 +1525,7 @@
         stopListen();
         player.pause();
       } else prep.err = true;
-      const ok = !prep.err && song.chords.length > 2;
+      const ok = !prep.err && realChords(song) > 2;
       if (ok) {
         cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur, rate, cov: coverage() }), { qos: 1 });
         addLog('Pronta: ' + item.t + ' (' + song.chords.length + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + ')');
@@ -1505,10 +1615,20 @@
     try { await mqttLib(); } catch (e) { st.textContent = 'Sem internet'; return; }
     cli = connectAny(b, (topic, msg) => {
       let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
-      if (topic === pre + 'song') { S = j; li = -2; drawSong(); }
-      if (topic === pre + 'clock') { clk = Object.assign(j, { at: performance.now() }); }
+      if (!j || typeof j !== 'object') return;
+      if (topic === pre + 'song') {
+        if (!Array.isArray(j.lines) || typeof j.id !== 'string' || !/^(yt|sp):[\w-]+$/.test(j.id)) return;
+        j.lines = j.lines.filter(l => Array.isArray(l)).map(l => [l[0] == null || !isFinite(l[0]) ? null : +l[0], String(l[1] == null ? '' : l[1]).slice(0, 500)]).slice(0, 2000);
+        j.synced = !!j.synced && j.lines.every(l => l[0] != null);
+        j.title = String(j.title || '').slice(0, 200);
+        S = j; li = -2; drawSong();
+      }
+      if (topic === pre + 'clock') { if (!isFinite(j.t)) return; clk = { id: String(j.id || ''), t: +j.t, p: j.p ? 1 : 0, s: Math.max(0.25, Math.min(3, num(j.s, 1))), at: performance.now() }; }
       if (topic === pre + 'reply') { onReply(j); return; }
-      if (topic === pre + 'queue') { Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); $('#sg-q').textContent = 'Ver fila' + (Q.list.length ? ' (' + Q.list.length + ')' : ''); }
+      if (topic === pre + 'queue') {
+        if (!Array.isArray(j.list)) return;
+        j.list = j.list.filter(x => x && typeof x.id === 'string').map(x => ({ id: x.id, t: String(x.t || 'Música').slice(0, 200), by: String(x.by || '').slice(0, 30) }));
+        Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); $('#sg-q').textContent = 'Ver fila' + (Q.list.length ? ' (' + Q.list.length + ')' : ''); }
     }, s => { st.textContent = s === 'ok' ? 'Conectado' : 'Reconectando…'; if (s === 'ok') cli.subscribe(pre + '#', { qos: 1 }); });
     const drawSong = () => {
       $('#sg-title').textContent = S.title || 'Música';
