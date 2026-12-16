@@ -63,6 +63,8 @@
     s.simple = !!s.simple; s.edited = !!s.edited;
     s.cover = typeof s.cover === 'string' ? s.cover : '';
     s.updated = num(s.updated, 0);
+    if (s.chordSrc !== 'colada' && s.chords.length) { s.audioOld = { chords: s.chords, grid: s.grid, key: s.key }; s.chords = []; s.grid = null; s.key = null; }
+    if (s.chordSrc !== 'colada') { s.grid = null; s.learnFail = false; }
     if (s.barAdj && typeof s.barAdj === 'object') s.barAdj = { shift: Number.isInteger(s.barAdj.shift) ? s.barAdj.shift : 0, bpb: s.barAdj.bpb === 2 ? 2 : 4 }; else s.barAdj = null;
     s.chordSrc = s.chordSrc === 'colada' ? 'colada' : '';
     s.learnFail = !!s.learnFail;
@@ -334,7 +336,7 @@
     const parts = [];
     if (song.lyr) parts.push((song.lyr.artist ? song.lyr.artist + ' · ' : '') + (song.lyr.synced ? 'letra sincronizada' : 'letra sem tempo'));
     else parts.push('sem letra');
-    parts.push(song.chordSrc === 'colada' ? 'cifra da internet' : realChords(song) ? realChords(song) + ' acordes' : song.learnFail ? 'aprendizado falhou' : 'acordes ainda não ouvidos');
+    parts.push(song.chordSrc === 'colada' ? 'cifra da internet' : 'sem cifra');
     return parts.join(' · ');
   }
 
@@ -517,8 +519,7 @@
     let h = '';
     if (song.chordSrc === 'colada') h += `<p class="note web">Cifra da internet, colada por você${realChords(song) ? ' e encaixada na letra' : ''}. Pode ter diferenças da gravação.</p>`;
     if (song.chordSrc === 'colada' && !realChords(song) && song.paste) { el.innerHTML = h + pasteHTML(); lastLine = -2; return; }
-    if (song.learnFail && !realChords(song)) h += `<p class="note fail">O aprendizado desta música falhou. Toque em <b>Cifra da internet</b> para colar a cifra de um site.</p>`;
-    if (!realChords(song)) h += `<p class="note">Os acordes aparecem depois que o app ouvir a música. Toque em <b>Ouvir acordes</b>, deixe o volume alto e o celular perto do alto-falante. Dá para ouvir só um trecho e completar depois.</p>`;
+    if (!realChords(song)) h += `<p class="note fail">Esta música ainda não tem cifra. Toque em <b>Cifra da internet</b>: busque, copie e cole.</p>`;
     if (L && !L.synced) {
       if (song.chords.length) h += `<div class="strip">${song.chords.map((c, k) => c.r < 0 ? '' : `<b class="ch" data-k="${k}">${esc(cname(c))}</b>`).join('')}</div>`;
       h += `<p class="note">Esta letra veio sem tempo. Use <b>Marcar linhas</b> para sincronizar e ver os acordes em cima da letra.</p>`;
@@ -862,6 +863,39 @@
     return '<pre class="cifra">' + song.paste.map(r => r.type === 'pair' ? line(r.ch) + '\n' + esc(r.text) : r.type === 'chords' ? line(r.ch.map((c, i) => ({ col: i * 5, r: c.r, q: c.q }))) : esc(r.text)).join('\n') + '</pre>';
   }
 
+  async function pegarCifras() {
+    const all = await store.all().catch(() => []);
+    const byId = {}; all.forEach(s => { byId[s.id] = s; });
+    const q = getQ().filter(id => byId[id]);
+    const pend = q.filter(id => chordState(byId[id]) !== 'web').concat(all.filter(s => !q.includes(s.id) && chordState(s) !== 'web').map(s => s.id));
+    if (!pend.length) { toast('Todas as músicas já têm cifra.'); return; }
+    let i = 0, done = 0;
+    const step = () => {
+      if (i >= pend.length) { toast(`Pronto: ${done} cifra(s) colada(s).`, 5000); renderLib(); return; }
+      const s = byId[pend[i]];
+      const url = 'https://www.google.com/search?q=' + encodeURIComponent(cifraQuery(s));
+      modal(`<h3>Pegar cifras · ${i + 1} de ${pend.length}</h3><p><b>${esc(s.title || 'Música')}</b>${q.includes(s.id) ? ' <small>(na fila)</small>' : ''}</p>
+        <a class="ghost btnlink" href="${esc(url)}" target="_blank" rel="noopener">1. Buscar a cifra</a>
+        <p class="hint">2. No site, escolha a versão simplificada se tiver, segure no texto, Selecionar tudo, Copiar. 3. Volte aqui.</p>
+        <button class="primary" data-a="clip">Colar e ir para a próxima</button>
+        <textarea id="cf-text" rows="4" placeholder="ou cole aqui à mão"></textarea>
+        <div class="acts"><button class="ghost" data-a="stop">Parar</button><button class="ghost" data-a="skip">Pular</button><button class="ghost" data-a="use">Usar o texto colado</button></div>`,
+        (b, close) => {
+          const apply = async text => {
+            const r = await cifraApply(s, text);
+            if (!r.ok) { toast(r.msg, 5000); return; }
+            done++; toast('Cifra de ' + (s.title || 'música') + ': ' + (r.fit ? 'encaixada na letra.' : 'guardada como texto.'), 3000);
+            close(); i++; step();
+          };
+          b.querySelector('[data-a=clip]').onclick = async () => { let t = ''; try { t = await navigator.clipboard.readText(); } catch (e) { toast('Não consegui ler o que foi copiado. Segure no campo e cole.', 5000); b.querySelector('#cf-text').focus(); return; } apply(t); };
+          b.querySelector('[data-a=use]').onclick = () => apply(b.querySelector('#cf-text').value);
+          b.querySelector('[data-a=skip]').onclick = () => { close(); i++; step(); };
+          b.querySelector('[data-a=stop]').onclick = () => { close(); renderLib(); toast(`${done} cifra(s) colada(s).`); };
+        });
+    };
+    step();
+  }
+
   /* ---------- modos ---------- */
   function setMode(m) {
     mode = m;
@@ -970,7 +1004,7 @@
     rvDirty = false; rvBar = rvRow = -2; rvProx = rvLabel = '#';
     const chords = song.chords.filter(c => c.r >= 0);
     const adj = song.barAdj || {};
-    let B = song.grid && chords.length ? C.buildBars(song.chords, song.grid, songEnd(), { bpb: adj.bpb || 4, shift: adj.shift || 0 }) : null;
+    let B = false && song.grid && chords.length ? C.buildBars(song.chords, song.grid, songEnd(), { bpb: adj.bpb || 4, shift: adj.shift || 0 }) : null;
     let bars, beatsOk = !!B;
     if (B) {
       bars = B.bars;
@@ -987,9 +1021,8 @@
     $('#rv-key').textContent = (song.key ? 'Tom: ' + C.keyName(song.key, song.tr, flats()) : '') + (song.chordSrc === 'colada' ? ' · cifra da internet' : '');
     $('#rv-dots').hidden = !beatsOk;
     const hint = $('#rv-hint');
-    hint.hidden = !!(chords.length && beatsOk);
-    hint.textContent = !chords.length ? (song.chordSrc === 'colada' ? 'A cifra da internet desta música está como texto: Mais > Ver a letra com cifra.' : song.learnFail ? 'O aprendizado falhou. Mais > Cifra da internet para colar a cifra de um site.' : 'Esta música ainda não tem acordes. Ouça ela antes (Ouvir acordes ou Aprender pendentes).')
-      : 'Sem pulsação marcada: cada quadro é um acorde. Ouça a música de novo para o app achar os compassos.';
+    hint.hidden = !!chords.length;
+    hint.textContent = song.chordSrc === 'colada' ? 'A cifra desta música está como texto (a letra não é sincronizada): Mais > Ver a letra com cifra.' : 'Esta música ainda não tem cifra: Mais > Cifra da internet, ou peça para alguém da roda mandar.';
   }
   function barText(b, i) {
     if (!b) return { h: '', two: false, empty: true };
@@ -1296,6 +1329,7 @@
   // situação dos acordes de uma música
   function chordState(s) {
     if (s.chordSrc === 'colada' && (realChords(s) || (s.paste && s.paste.length))) return 'web';
+    return 'none'; // a escuta foi desligada: só vale a cifra da internet
     if (!realChords(s)) return s.learnFail ? 'fail' : 'none';
     if ((s.learnRate || 1) > 1.01) return 'fast';
     const cov = s.cov != null ? s.cov : (Object.keys(s.frames || {}).length ? coverage(s) : 100);
@@ -1305,6 +1339,7 @@
   }
   function chordLabel(s) {
     const st = chordState(s);
+    if (st === 'none') return '<span class="fail">sem cifra</span>';
     return st === 'ok' ? '<span class="st">acordes ok</span>' : st === 'web' ? '<span class="st web">cifra da internet</span>' : st === 'fail' ? '<span class="fail">aprendizado falhou: use a cifra da internet</span>' : st === 'fast' ? 'acordes em ' + String(s.learnRate).replace('.', ',') + '× (refazer)' : st === 'part' ? 'acordes incompletos' : 'sem acordes';
   }
   async function prepAsk() {
@@ -1510,7 +1545,7 @@
     try { const qr = window.qrcode(0, 'M'); qr.addData(url + '&prep=1'); qr.make(); prepSvg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) {}
     modal(`<h3>Espelhar para a roda</h3><p>Quem ler o código (ou abrir o link) vê a letra acompanhando a música aberta aqui e pode pedir músicas para a fila. Vale para quantos celulares quiser.</p>
       <div class="qr">${svg}<code>${esc(url)}</code><small id="mr-st">Conectando…</small></div>
-      <details><summary>Celular preparador de acordes</summary><p>Num celular sobrando, longe da roda, abra este link no Chrome. Ele toca as músicas da fila que ainda não têm acordes, ouve e manda as cifras para cá.</p><div class="qr">${prepSvg}<code>${esc(url + '&prep=1')}</code></div><button class="ghost" data-a="copyp">Copiar link do preparador</button></details>
+
       <button class="primary wide" data-a="share">Compartilhar QR code</button>
       <div class="acts"><button class="ghost" data-a="off">Parar de espelhar</button><button class="ghost" data-a="copy">Copiar link</button><button class="ghost" data-a="x">Fechar</button></div>`,
       (b, close) => {
@@ -1518,12 +1553,13 @@
         b.querySelector('[data-a=copy]').onclick = async () => { try { await navigator.clipboard.writeText(url); toast('Link copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
         b.querySelector('[data-a=off]').onclick = () => { close(); mirrorStop(); };
         b.querySelector('[data-a=share]').onclick = () => shareQR(url);
-        b.querySelector('[data-a=copyp]').onclick = async () => { try { await navigator.clipboard.writeText(url + '&prep=1'); toast('Link do preparador copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
+        if (b.querySelector('[data-a=copyp]')) b.querySelector('[data-a=copyp]').onclick = async () => { try { await navigator.clipboard.writeText(url + '&prep=1'); toast('Link do preparador copiado.'); } catch (e) { toast('Não deu para copiar. Segure no link.'); } };
       });
     mirrorStatus();
   }
   // cifra pronta vinda do celular preparador
   async function receiveChords(j) {
+    return; // escuta desligada: cifras do preparador não são mais usadas
     if (j && j.fail && typeof j.id === 'string') {
       const s = (song && song.id === j.id) ? song : await store.get(j.id).catch(() => null);
       if (!s || realChords(s)) return;
@@ -1694,6 +1730,13 @@
 
   /* ---------- celular preparador ---------- */
   async function preparerMode(code, b) {
+    // a escuta foi desligada: o antigo celular preparador vira uma tela de letra da roda
+    try { localStorage.removeItem('kc-prep'); } catch (e) {}
+    try { history.replaceState(null, '', location.pathname + '?sala=' + code); } catch (e) {}
+    toast('O preparador foi desligado. Este celular agora mostra a letra da roda.', 6000);
+    return singerMode(code, b);
+  }
+  async function oldPreparerMode(code, b) {
     document.querySelectorAll('.view').forEach(v => { v.hidden = true; });
     const pv = $('#prepview'); pv.hidden = false;
     pv.insertBefore($('#playerbox'), $('#pv-start'));
@@ -2015,7 +2058,7 @@
   });
   $('#b-back').addEventListener('click', () => { if (prep) prep.stop = true; history.back(); });
   $('#b-queue').addEventListener('click', () => { addToQueue($('#link').value); $('#link').value = ''; });
-  $('#q-prep').addEventListener('click', prepAsk);
+  $('#q-prep').addEventListener('click', pegarCifras);
   $('#q-roda').addEventListener('click', startQueueRoda);
   $('#q-mirror').addEventListener('click', () => mirrorStart(false));
   // espelhar também com a tela inicial aberta: publica a fila
