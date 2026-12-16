@@ -308,14 +308,40 @@
     while (beats[beats.length - 1] + P < end + P * bpb) beats.push(beats[beats.length - 1] + P);
     // o acorde é percebido um pouco depois da troca real: compensa antes de encaixar na batida
     const LAG = opt.lag != null ? opt.lag : Math.min(0.25, P * 0.35);
-    // half: troca só no 1º ou no 3º tempo (cifra encaixada pela letra tem horário estimado)
+    // 1) acorde-fantasma (menos de 1 tempo) some: fica o anterior
+    const minDur = P * (opt.minBeats != null ? opt.minBeats : 1);
+    // tira primeiro o mais curto, junta vizinhos iguais e repete (assim o acorde certo ao lado do fantasma não some junto)
+    let clean = [];
+    for (const c of chords) { const l = clean[clean.length - 1]; if (!(l && l.r === c.r && l.q === c.q)) clean.push(c); }
+    for (let guard = 0; guard < 2000; guard++) {
+      let wi = -1, wd = minDur;
+      for (let i = 1; i < clean.length; i++) { const d = (clean[i + 1] ? clean[i + 1].t : clean[i].t + 99) - clean[i].t; if (d < wd) { wd = d; wi = i; } }
+      if (wi < 0) break;
+      clean.splice(wi, 1);
+      if (clean[wi] && clean[wi - 1] && clean[wi].r === clean[wi - 1].r && clean[wi].q === clean[wi - 1].q) clean.splice(wi, 1);
+    }
+    // 2) a troca vai para o começo do compasso; só fica no meio se o horário estiver claramente lá
     const snapFor = ph => t => {
-      t -= LAG; let bd = 1e9, bt = t;
-      beats.forEach((b, i) => { if (opt.half && ((i - ph) % 2 + 2) % 2) return; const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } });
-      return bd < P * (opt.half ? 1.1 : 0.5) ? bt : t;
+      t -= LAG;
+      let bB = null, dB = 1e9, bM = null, dM = 1e9;
+      beats.forEach((b, i) => {
+        const k = ((i - ph) % bpb + bpb) % bpb;
+        const d = Math.abs(b - t);
+        if (k === 0 && d < dB) { dB = d; bB = b; }
+        if (bpb >= 4 && k === bpb / 2 && d < dM) { dM = d; bM = b; }
+      });
+      if (bB == null) return t;
+      return bM != null && dM < dB * 0.5 ? bM : bB;
     };
-    let ch2 = [];
-    const setPh = ph => { const sn = snapFor(ph); ch2 = chords.map(c => ({ t: Math.max(0, sn(c.t)), r: c.r, q: c.q })); };
+    let ch2 = [], moveCost = 0;
+    const setPh = ph => {
+      const sn = snapFor(ph);
+      moveCost = 0;
+      const arr = clean.map(c => { const s = sn(c.t); moveCost += Math.abs(s - (c.t - LAG)) / P; return { t: Math.max(0, s), r: c.r, q: c.q }; });
+      // duas trocas no mesmo ponto: vale a última
+      ch2 = [];
+      for (const c of arr) { const l = ch2[ch2.length - 1]; if (l && Math.abs(l.t - c.t) < 0.02) ch2[ch2.length - 1] = c; else ch2.push(c); }
+    };
     setPh(0);
     const atq = t => { let k = -1; for (let i = 0; i < ch2.length && ch2[i].t <= t + 0.02; i++) k = i; return k >= 0 ? ch2[k] : null; };
     const same = (a, b) => a && b && a.r === b.r && a.q === b.q;
@@ -336,7 +362,7 @@
     let best = null, bestPh = 0, bestSc = 1e9;
     for (let ph = 0; ph < bpb; ph++) {
       const bars = build(ph);
-      let sc = 0; for (const b of bars) if (b.n > 1) sc += b.n - 1;
+      let sc = moveCost; for (const b of bars) if (b.n > 1) sc += (b.n - 1) * 0.5; // menor deslocamento das trocas + poucos cortes
       if (sc < bestSc - 0.5) { bestSc = sc; best = bars; bestPh = ph; }
     }
     let ph = bestPh;
