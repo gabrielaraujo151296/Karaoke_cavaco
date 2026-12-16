@@ -1536,6 +1536,7 @@
     if (!j || !j.id || !Array.isArray(j.chords) || !j.chords.length) return;
     const s = (song && song.id === j.id) ? song : await store.get(j.id).catch(() => null);
     if (!s) return;
+    if (j.old && ['ok', 'web'].includes(chordState(s))) return; // reenvio antigo: não troca o que já está bom
     if (s.edited && realChords(s)) return; // não apaga correções feitas à mão
     const ch = cleanChords(j.chords);
     if (!ch.filter(c => c.r >= 0).length) return;
@@ -1732,7 +1733,23 @@
       Q.list.forEach(x => { if (x.c) tried.delete(x.id); }); // cifra apagada depois volta a ser preparada
       if (running && !song) loop();
       if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
-    }, s => { if (s === 'ok') { cli.subscribe(pre + 'queue', { qos: 1 }); cli.subscribe(pre + 'host', { qos: 1 }); } else if (!running) say('Conectando…'); }, { topic: pre + 'prep', payload: JSON.stringify({ st: 'off' }) });
+    }, s => {
+      if (s === 'ok') {
+        cli.subscribe(pre + 'queue', { qos: 1 }); cli.subscribe(pre + 'host', { qos: 1 });
+        if (!resent) { resent = true; resendLearned(); }
+      } else if (!running) say('Conectando…');
+    }, { topic: pre + 'prep', payload: JSON.stringify({ st: 'off' }) });
+    let resent = false;
+    async function resendLearned() {
+      const all = await store.all().catch(() => []);
+      let n = 0;
+      for (const s of all) {
+        if (s.chordSrc === 'colada' || realChords(s) <= 2) continue;
+        cli.publish(pre + 'chords/' + s.id.replace(':', '_'), JSON.stringify({ id: s.id, chords: s.chords, key: s.key, grid: s.grid, dur: s.dur, rate: s.learnRate || 1, cov: s.cov != null ? s.cov : 100, old: 1 }), { qos: 1, retain: true });
+        n++;
+      }
+      if (n) addLog('Reenviadas ' + n + ' cifra(s) aprendidas antes para o celular do cavaco.');
+    }
     $('#pv-mbtn').onclick = () => startMeter();
     pv.querySelectorAll('[data-rate]').forEach(x => x.onclick = () => { rate = +x.dataset.rate; pv.querySelectorAll('[data-rate]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     let lock = null;
