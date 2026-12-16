@@ -13,7 +13,7 @@
   function dot(a, b) { let s = 0; for (let i = 0; i < 12; i++) s += a[i] * b[i]; return s; }
 
   // Tons com bemol (maior): F Bb Eb Ab Db Gb
-  const FLAT_KEYS = new Set([5, 10, 3, 8, 1, 6]);
+  const FLAT_KEYS = new Set([5, 10, 3, 8, 1]); // F Bb Eb Ab Db (F# fica com sustenido, como nas cifras de samba)
   function useFlats(key, transpose) {
     if (!key) return false;
     const r = mod(key.r + (transpose || 0) + (key.minor ? 3 : 0), 12);
@@ -335,6 +335,113 @@
     if (opt.shift) { ph = ((bestPh + opt.shift) % bpb + bpb) % bpb; best = build(ph); }
     return { bars: best, beatDur: P, bpm: grid.bpm, bpb, ph };
   }
-  const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm, beatTrack, buildBars, at: null };
+
+  // ---------- cifra colada (texto copiado de um site de cifras) ----------
+  const NOTE_IX = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const CHORD_RE = /^[A-G][#b]?(?:maj|min|dim|aug|sus|add|m|M|°|º|\+|-|#|b|\d|\(|\)|,|\/[A-G][#b]?|\/\d+)*$/;
+  function parseChordToken(tok) {
+    const t = tok.replace(/^\(|\)$/g, m => (tok.startsWith('(') && tok.endsWith(')') ? '' : m));
+    if (!CHORD_RE.test(t)) return null;
+    let r = NOTE_IX[t[0]], i = 1;
+    if (t[1] === '#') { r++; i++; } else if (t[1] === 'b') { r--; i++; }
+    const suf = t.slice(i).replace(/\/[A-G][#b]?$/, '');
+    let q;
+    if (/dim|°|º|m7\(?b5|7\(b5\)/.test(suf) && /^(m7\(?b5|dim|°|º)/.test(suf)) q = 'dim';
+    else {
+      const minor = /^m(?!aj)/.test(suf) || /^min/.test(suf);
+      const seven = /7/.test(suf) && !/(maj7|7M|M7|7\+)/.test(suf);
+      q = minor ? (seven ? 'm7' : 'm') : (seven ? '7' : '');
+    }
+    return { r: ((r % 12) + 12) % 12, q };
+  }
+  // linha só de acordes? (tolera separadores | e marcas de repetição 2x)
+  function chordLine(line) {
+    const toks = [];
+    const re = /\S+/g; let m;
+    while ((m = re.exec(line))) {
+      let w = m[0];
+      if (/^[|\-–—.:()]+$/.test(w) || /^\(?\d+x\)?$/i.test(w) || /^x\d+$/i.test(w)) continue;
+      w = w.replace(/^[|(]+|[|)]+$/g, x => x);
+      const c = parseChordToken(w.replace(/^\|+|\|+$/g, ''));
+      if (!c) return null;
+      toks.push({ col: m.index, r: c.r, q: c.q, raw: w });
+    }
+    return toks.length ? toks : null;
+  }
+  function parseCifra(text) {
+    const raw = String(text || '').replace(/\r/g, '').replace(/\t/g, '    ').split('\n');
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const line = raw[i].replace(/\s+$/, '');
+      if (!line.trim()) continue;
+      if (/^\s*(\[.*\]|tom\s*:|afinação|capotraste|composição|intro\s*:?\s*$)/i.test(line)) {
+        const rest = line.replace(/^\s*(\[[^\]]*\]|intro\s*:)\s*/i, '');
+        const cl = rest && chordLine(rest);
+        if (cl) out.push({ type: 'chords', ch: cl.map(c => ({ col: 0, r: c.r, q: c.q })), text: '' });
+        continue;
+      }
+      if (/^[\s|EBGDAe]*[|\-]{6,}/.test(line) || /^[eBGDAE]\|/.test(line.trim())) continue; // tablatura
+      const cl = chordLine(line);
+      if (cl) {
+        const next = raw[i + 1] != null ? raw[i + 1].replace(/\s+$/, '') : '';
+        if (next.trim() && !chordLine(next) && !/^\s*\[/.test(next)) { out.push({ type: 'pair', ch: cl, text: next }); i++; }
+        else out.push({ type: 'chords', ch: cl, text: '' });
+      } else out.push({ type: 'lyric', ch: [], text: line });
+    }
+    return out;
+  }
+  const normTxt = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  function simTxt(a, b) {
+    const A = normTxt(a).split(' ').filter(Boolean), B = normTxt(b).split(' ').filter(Boolean);
+    if (!A.length || !B.length) return 0;
+    const sb = new Set(B); let k = 0; for (const w of A) if (sb.has(w)) k++;
+    return k / Math.max(A.length, B.length);
+  }
+  // encaixa a cifra na letra sincronizada: devolve acordes com tempo
+  function alignCifra(parsed, lines, offset, dur) {
+    offset = offset || 0;
+    const L = lines.map(l => ({ t: l.t + offset, text: l.text || '' }));
+    const end = dur || (L.length ? L[L.length - 1].t + 10 : 60);
+    const sing = i => { const span = (i + 1 < L.length ? L[i + 1].t : end) - L[i].t; return Math.min(span, Math.max(1.6, L[i].text.length * 0.09)); };
+    const at = (i, frac) => L[i].t + Math.max(0, Math.min(1, frac)) * sing(i);
+    const lineChords = {}; // índice da linha da letra -> [{frac, r, q}]
+    const pending = []; // acordes soltos esperando a próxima linha
+    const gaps = [];    // {after: índice da linha anterior ou -1, ch: [...]}
+    let ptr = 0, lastMatched = -1;
+    for (const row of parsed) {
+      if (row.type === 'chords') { pending.push(...row.ch); continue; }
+      // acha a linha da letra correspondente, andando sempre para frente
+      let best = -1, bs = 0.5;
+      for (let j = ptr; j < Math.min(L.length, ptr + 12); j++) { const s = simTxt(row.text, L[j].text); if (s > bs + (j - ptr) * 0.01) { bs = s; best = j; } }
+      if (best < 0) { if (row.type === 'pair') pending.push(...row.ch); continue; }
+      if (pending.length) { gaps.push({ after: lastMatched, before: best, ch: pending.splice(0) }); }
+      if (row.type === 'pair') {
+        const len = Math.max(row.text.length, 1);
+        lineChords[best] = row.ch.map(c => ({ frac: Math.min(c.col, len) / len, r: c.r, q: c.q }));
+      }
+      lastMatched = best; ptr = best + 1;
+    }
+    if (pending.length) gaps.push({ after: lastMatched, before: -1, ch: pending.splice(0) });
+    // refrão repetido: a cifra costuma escrever uma vez só
+    for (let i = 0; i < L.length; i++) {
+      if (lineChords[i] || !L[i].text) continue;
+      const n = normTxt(L[i].text);
+      for (const k of Object.keys(lineChords)) if (normTxt(L[k].text) === n) { lineChords[i] = lineChords[k]; break; }
+    }
+    const out = [];
+    for (const [i, arr] of Object.entries(lineChords)) for (const c of arr) out.push({ t: at(+i, c.frac), r: c.r, q: c.q });
+    for (const g of gaps) {
+      const a = g.after >= 0 ? L[g.after].t + sing(g.after) : 0;
+      const b = g.before >= 0 ? L[g.before].t : Math.min(end, a + g.ch.length * 2.5);
+      const step = Math.max(0.3, (b - a) / g.ch.length);
+      g.ch.forEach((c, k) => out.push({ t: a + k * step, r: c.r, q: c.q }));
+    }
+    out.sort((x, y) => x.t - y.t);
+    const res = [];
+    for (const c of out) { const l = res[res.length - 1]; if (l && l.r === c.r && l.q === c.q) continue; if (l && c.t - l.t < 0.25) { res[res.length - 1] = { t: l.t, r: c.r, q: c.q }; continue; } res.push({ t: Math.round(c.t * 10) / 10, r: c.r, q: c.q }); }
+    return { chords: res, matched: Object.keys(lineChords).length };
+  }
+
+  const api = { SH, FL, QUAL, QLIST, TUNING, mod, chordName, noteName, keyName, useFlats, template, chromaFromSpectrum, estimateKey, decode, quickChord, voicing, parseLRC, cleanTitle, norm, beatTrack, buildBars, parseCifra, alignCifra, parseChordToken, at: null };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

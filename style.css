@@ -215,3 +215,11 @@ details .qr{margin:8px 0}
 .mtxt.g{color:#2e9e5b}.mtxt.y{color:#b8860b}.mtxt.r{color:#d0402a}
 .pvtap{background:#d0402a;color:#fff;font-weight:800;font-size:18px;text-align:center;border-radius:14px;padding:14px;animation:pulse 1.2s infinite}
 .pvtap small{font-weight:500;font-size:14px}
+.cifra{font:15px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.cifra b{color:var(--acc)}
+body.roda .cifra{font-size:18px}
+.note.web{border-left:4px solid #2e7fd0}
+.note.fail,.fail{color:#d0402a}
+.st.web{color:#2e7fd0}
+.btnlink{display:flex;align-items:center;justify-content:center;min-height:48px;border-radius:12px;text-decoration:none;color:var(--ink);font-weight:700;border:1px solid var(--line)}
+textarea{width:100%;font:15px/1.4 ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--bg);color:var(--ink)}
