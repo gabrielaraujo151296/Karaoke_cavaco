@@ -795,6 +795,9 @@
     ch.forEach((c, i) => { if (c.r < 0) return; const d = Math.min(8, Math.max(0.5, ((ch[i + 1] || {}).t || c.t + 2) - c.t)); C.template(c.r, c.q).forEach((v, k) => { sum[k] += v * d; }); });
     return C.estimateKey(sum);
   }
+  function diagText() {
+    try { const d = JSON.parse(localStorage.getItem('kc-weblog') || 'null'); if (!d) return 'Nenhuma busca ainda.'; return d.t + ' · ' + d.song + '\n' + d.log.join('\n'); } catch (e) { return '—'; }
+  }
   function cifraModal() {
     const url = 'https://www.google.com/search?q=' + encodeURIComponent(cifraQuery(song));
     modal(`<h3>Cifra da internet</h3>
@@ -802,7 +805,8 @@
       <button class="primary" data-a="auto">Buscar sozinho na internet</button>
       <a class="ghost btnlink" href="${esc(url)}" target="_blank" rel="noopener">Buscar eu mesmo: "${esc(cifraQuery(song))}"</a>
       <textarea id="cf-text" rows="7" placeholder="Cole aqui a cifra (acordes em cima da letra)"></textarea>
-      <div class="acts"><button class="ghost" data-a="paste">Colar</button><button class="ghost" data-a="x">Cancelar</button><button class="primary" data-a="ok">Usar esta cifra</button></div>`,
+      <div class="acts"><button class="ghost" data-a="paste">Colar</button><button class="ghost" data-a="x">Cancelar</button><button class="primary" data-a="ok">Usar esta cifra</button></div>
+      <details id="cf-diag"><summary>Diagnóstico da última busca automática</summary><pre class="diag">${esc(diagText())}</pre></details>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=paste]').onclick = async () => { try { b.querySelector('#cf-text').value = await navigator.clipboard.readText(); } catch (e) { b.querySelector('#cf-text').focus(); toast('Segure no campo e cole.'); } };
@@ -810,7 +814,7 @@
         b.querySelector('[data-a=auto]').onclick = async e => {
           e.target.disabled = true; e.target.textContent = 'Buscando…';
           const ok = await webCifra(song, false);
-          if (ok) { close(); renderAll(); } else { e.target.disabled = false; e.target.textContent = 'Buscar sozinho na internet'; toast('Não achei automaticamente. Busque você mesmo e cole.', 5000); }
+          if (ok) { close(); renderAll(); } else { e.target.disabled = false; e.target.textContent = 'Buscar sozinho na internet'; const d = document.querySelector('#cf-diag'); if (d) { d.open = true; d.querySelector('pre').textContent = diagText(); } toast('Não achei automaticamente. O diagnóstico está aberto embaixo.', 5000); }
         };
       });
   }
@@ -876,9 +880,11 @@
   // ---- cifra da internet buscada pelo app ----
   // o navegador não deixa um site ler outro: a página passa por um intermediário público
   const PROXIES = [
-    u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-    u => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
-    u => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u)
+    ['allorigins', u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u), 'raw'],
+    ['allorigins-json', u => 'https://api.allorigins.win/get?url=' + encodeURIComponent(u), 'json'],
+    ['codetabs', u => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u), 'raw'],
+    ['corsproxy', u => 'https://corsproxy.io/?url=' + encodeURIComponent(u), 'raw'],
+    ['cors.eu.org', u => 'https://cors.eu.org/' + u, 'raw']
   ];
   const slug = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' e ').replace(/['’`´]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   function cifraNames(s) {
@@ -896,50 +902,65 @@
     if (!a || !n) return [];
     const as = [a]; const a2 = a.replace(/^(grupo|banda|os|as|o|a)-/, ''); if (a2 !== a) as.push(a2); else as.push('grupo-' + a);
     const urls = [];
-    for (const x of as) urls.push('https://www.cifraclub.com.br/' + x + '/' + n + '/simplificada.html', 'https://www.cifraclub.com.br/' + x + '/' + n + '/');
     for (const x of as) urls.push('https://www.cifras.com.br/cifra/' + x + '/' + n);
+    for (const x of as) urls.push('https://www.cifraclub.com.br/' + x + '/' + n + '/simplificada.html');
     return urls;
   }
-  async function getPage(url) {
-    for (const px of PROXIES) {
-      try {
-        const r = await fetchT(px(url), 12000);
-        if (!r.ok) continue;
-        const html = await r.text();
-        if (html && html.length > 500 && /<pre/i.test(html)) return html;
-      } catch (e) {}
-    }
-    return null;
+  // todos os intermediários ao mesmo tempo: vale o primeiro que trouxer a página
+  async function getPage(url, log) {
+    const tries = PROXIES.map(([name, mk, kind]) => (async () => {
+      let r;
+      try { r = await fetchT(mk(url), 9000); } catch (e) { log.push(name + ': ' + (e && e.name === 'AbortError' ? 'demorou demais' : 'sem resposta')); throw 0; }
+      if (!r.ok) { log.push(name + ': erro ' + r.status); throw 0; }
+      let html = await r.text().catch(() => '');
+      if (kind === 'json') { try { html = JSON.parse(html).contents || ''; } catch (e) { html = ''; } }
+      if (!html || html.length < 500) { log.push(name + ': página vazia'); throw 0; }
+      if (/just a moment|cf-chl|captcha|access denied/i.test(html.slice(0, 4000)) && !/<pre/i.test(html)) { log.push(name + ': o site bloqueou'); throw 0; }
+      log.push(name + ': ok'); return html;
+    })());
+    try { return await Promise.any(tries); } catch (e) { return null; }
   }
-  // tira o texto da cifra (o maior bloco <pre>) sem executar nada da página
+  // tira o texto da cifra da página, sem executar nada dela
   function cifraFromHtml(html) {
     let doc; try { doc = new DOMParser().parseFromString(html, 'text/html'); } catch (e) { return ''; }
-    let best = '';
-    doc.querySelectorAll('pre').forEach(pre => {
-      pre.querySelectorAll('.tablatura, .tab, script, style').forEach(x => x.remove());
-      const t = pre.textContent || '';
-      if (t.length > best.length) best = t;
-    });
-    return best.replace(/\u00a0/g, ' ');
+    doc.querySelectorAll('script, style, noscript, .tablatura, .tab').forEach(x => x.remove());
+    const cands = [...doc.querySelectorAll('pre, [class*="cifra"], [id*="cifra"], [class*="chord"], [class*="letra"]')];
+    let best = '', bestN = 0;
+    for (const el of cands) {
+      const cl = el.cloneNode(true);
+      cl.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+      cl.querySelectorAll('p, div, li').forEach(x => x.append('\n'));
+      const t = (cl.textContent || '').replace(/\u00a0/g, ' ');
+      if (t.length > 20000) continue;
+      const n = C.parseCifra(t).reduce((k, r) => k + r.ch.length, 0);
+      if (n > bestN) { bestN = n; best = t; }
+    }
+    return best;
   }
+  function saveWebLog(s, log) { try { localStorage.setItem('kc-weblog', JSON.stringify({ t: new Date().toLocaleString('pt-BR'), song: s.title || '', log: log.slice(0, 60) })); } catch (e) {} }
   async function webCifra(s, quiet) {
-    const urls = cifraUrls(s);
+    const urls = cifraUrls(s), log = [];
+    if (!urls.length) log.push('Sem artista ou nome da música para montar o endereço.');
     for (const url of urls) {
-      const html = await getPage(url);
+      log.push('→ ' + url.replace('https://www.', ''));
+      const html = await getPage(url, log);
       if (!html) continue;
       const text = cifraFromHtml(html);
-      const parsed = C.parseCifra(text);
-      if (parsed.reduce((n, r) => n + r.ch.length, 0) < 4) continue;
+      const nCh = C.parseCifra(text).reduce((k, r) => k + r.ch.length, 0);
+      if (nCh < 4) { log.push('página sem cifra legível (' + nCh + ' acordes)'); continue; }
       const r = await cifraApply(s, text);
-      if (!r.ok) continue;
+      if (!r.ok) { log.push('cifra recusada: ' + r.msg); continue; }
+      log.push('cifra aplicada: ' + nCh + ' acordes' + (r.fit ? ', encaixada na letra' : ', como texto'));
       s.cifraUrl = url; s.webTried = Date.now();
       if (s === song) save(); else await store.put(s);
+      saveWebLog(s, log);
       renderLib(); queueChanged();
       if (!quiet) toast('Cifra da internet encontrada (' + (url.includes('cifraclub') ? 'Cifra Club' : 'Cifras.com.br') + ') ' + (r.fit ? 'e encaixada na letra.' : 'e mostrada como texto.'), 5000);
       return true;
     }
     s.webTried = Date.now();
     if (s === song) save(); else await store.put(s).catch(() => {});
+    saveWebLog(s, log);
     return false;
   }
   // busca em segundo plano, uma música por vez

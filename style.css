@@ -229,3 +229,4 @@ textarea{width:100%;font:15px/1.4 ui-monospace,Menlo,monospace;border:1px solid 
 .cfb{margin-top:6px;min-height:36px;padding:0 10px;border-radius:10px;background:#d0402a;color:#fff;font-weight:700;font-size:14px}
 .taptap{min-height:120px;font-size:22px}
 .tapbpm{text-align:center;font-size:22px;font-weight:800;margin:0}
+.diag{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--pan);padding:8px;border-radius:8px;max-height:40vh;overflow:auto}
