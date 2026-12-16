@@ -227,3 +227,5 @@ textarea{width:100%;font:15px/1.4 ui-monospace,Menlo,monospace;border:1px solid 
 .pvhost{margin:0;font-size:14px;font-weight:700}
 .pvhost.on{color:#2e9e5b}.pvhost.off{color:#d0402a}
 .cfb{margin-top:6px;min-height:36px;padding:0 10px;border-radius:10px;background:#d0402a;color:#fff;font-weight:700;font-size:14px}
+.taptap{min-height:120px;font-size:22px}
+.tapbpm{text-align:center;font-size:22px;font-weight:800;margin:0}

@@ -67,6 +67,9 @@
     if (s.chordSrc !== 'colada') { s.grid = null; s.learnFail = false; }
     if (s.barAdj && typeof s.barAdj === 'object') s.barAdj = { shift: Number.isInteger(s.barAdj.shift) ? s.barAdj.shift : 0, bpb: s.barAdj.bpb === 2 ? 2 : 4 }; else s.barAdj = null;
     s.chordSrc = s.chordSrc === 'colada' ? 'colada' : '';
+    s.tapBpm = num(s.tapBpm, 0) >= 40 && s.tapBpm <= 240 ? s.tapBpm : 0;
+    s.cifraUrl = typeof s.cifraUrl === 'string' ? s.cifraUrl.slice(0, 300) : '';
+    s.webTried = num(s.webTried, 0);
     s.learnFail = !!s.learnFail;
     s.paste = Array.isArray(s.paste) ? s.paste.filter(r => r && /^(pair|chords|lyric)$/.test(r.type)).map(r => ({ type: r.type, text: String(r.text || '').slice(0, 300), ch: cleanChords((r.ch || []).map(c => ({ t: num(c.col, 0), r: c.r, q: c.q }))).map(c => ({ col: c.t, r: c.r, q: c.q })) })).slice(0, 400) : null;
     delete s.ready;
@@ -459,6 +462,7 @@
       if (!song.lyr && fresh && !prep) { if (song.title) toast('Não achei a letra. Toque em "Trocar letra" para buscar com outro nome.', 5000); else pickLyrics(); }
     }
     $('#s-title').textContent = song.title || 'Música';
+    if (song.chordSrc !== 'colada' && Date.now() - (song.webTried || 0) > 6 * 3600 * 1000) webAsk(song.id);
   }
   async function closeSong(keepRoda) {
     stopListen();
@@ -517,7 +521,7 @@
     const el = $('#sheet');
     const L = song.lyr;
     let h = '';
-    if (song.chordSrc === 'colada') h += `<p class="note web">Cifra da internet, colada por você${realChords(song) ? ' e encaixada na letra' : ''}. Pode ter diferenças da gravação.</p>`;
+    if (song.chordSrc === 'colada') h += `<p class="note web">Cifra da internet${song.cifraUrl ? ' (' + (song.cifraUrl.includes('cifraclub') ? 'Cifra Club' : 'Cifras.com.br') + ')' : ', colada'}${realChords(song) ? ', encaixada na letra' : ''}. Pode ter diferenças da gravação.</p>`;
     if (song.chordSrc === 'colada' && !realChords(song) && song.paste) { el.innerHTML = h + pasteHTML(); lastLine = -2; return; }
     if (!realChords(song)) h += `<p class="note fail">Esta música ainda não tem cifra. Toque em <b>Cifra da internet</b>: busque, copie e cole.</p>`;
     if (L && !L.synced) {
@@ -795,13 +799,19 @@
     const url = 'https://www.google.com/search?q=' + encodeURIComponent(cifraQuery(song));
     modal(`<h3>Cifra da internet</h3>
       <p>1. Abra a busca, entre na cifra da música (Cifra Club, Cifras…) e, se o site tiver, escolha a versão simplificada.<br>2. Segure o dedo no texto da cifra, <b>Selecionar tudo</b>, <b>Copiar</b>.<br>3. Volte aqui e cole abaixo.</p>
-      <a class="ghost btnlink" href="${esc(url)}" target="_blank" rel="noopener">Buscar "${esc(cifraQuery(song))}"</a>
+      <button class="primary" data-a="auto">Buscar sozinho na internet</button>
+      <a class="ghost btnlink" href="${esc(url)}" target="_blank" rel="noopener">Buscar eu mesmo: "${esc(cifraQuery(song))}"</a>
       <textarea id="cf-text" rows="7" placeholder="Cole aqui a cifra (acordes em cima da letra)"></textarea>
       <div class="acts"><button class="ghost" data-a="paste">Colar</button><button class="ghost" data-a="x">Cancelar</button><button class="primary" data-a="ok">Usar esta cifra</button></div>`,
       (b, close) => {
         b.querySelector('[data-a=x]').onclick = close;
         b.querySelector('[data-a=paste]').onclick = async () => { try { b.querySelector('#cf-text').value = await navigator.clipboard.readText(); } catch (e) { b.querySelector('#cf-text').focus(); toast('Segure no campo e cole.'); } };
         b.querySelector('[data-a=ok]').onclick = () => { const t = b.querySelector('#cf-text').value; if (useCifra(t)) close(); };
+        b.querySelector('[data-a=auto]').onclick = async e => {
+          e.target.disabled = true; e.target.textContent = 'Buscando…';
+          const ok = await webCifra(song, false);
+          if (ok) { close(); renderAll(); } else { e.target.disabled = false; e.target.textContent = 'Buscar sozinho na internet'; toast('Não achei automaticamente. Busque você mesmo e cole.', 5000); }
+        };
       });
   }
   // aplica a cifra numa música qualquer (a aberta ou outra da fila)
@@ -863,12 +873,110 @@
     return '<pre class="cifra">' + song.paste.map(r => r.type === 'pair' ? line(r.ch) + '\n' + esc(r.text) : r.type === 'chords' ? line(r.ch.map((c, i) => ({ col: i * 5, r: c.r, q: c.q }))) : esc(r.text)).join('\n') + '</pre>';
   }
 
+  // ---- cifra da internet buscada pelo app ----
+  // o navegador não deixa um site ler outro: a página passa por um intermediário público
+  const PROXIES = [
+    u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+    u => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
+    u => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u)
+  ];
+  const slug = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' e ').replace(/['’`´]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  function cifraNames(s) {
+    let artist = s.lyr && s.lyr.artist || '', name = s.lyr && s.lyr.name || '';
+    if (!name || !artist) {
+      const parts = C.cleanTitle(s.title || '').split(/\s[-–—|]\s/);
+      if (parts.length > 1) { artist = artist || parts[0]; name = name || parts[parts.length - 1]; } else name = name || parts[0];
+    }
+    artist = artist.split(/\s*(?:,|&| e | feat\.?| ft\.?| part\.?)\s*/i)[0];
+    return { artist, name };
+  }
+  function cifraUrls(s) {
+    const { artist, name } = cifraNames(s);
+    const a = slug(artist), n = slug(name);
+    if (!a || !n) return [];
+    const as = [a]; const a2 = a.replace(/^(grupo|banda|os|as|o|a)-/, ''); if (a2 !== a) as.push(a2); else as.push('grupo-' + a);
+    const urls = [];
+    for (const x of as) urls.push('https://www.cifraclub.com.br/' + x + '/' + n + '/simplificada.html', 'https://www.cifraclub.com.br/' + x + '/' + n + '/');
+    for (const x of as) urls.push('https://www.cifras.com.br/cifra/' + x + '/' + n);
+    return urls;
+  }
+  async function getPage(url) {
+    for (const px of PROXIES) {
+      try {
+        const r = await fetchT(px(url), 12000);
+        if (!r.ok) continue;
+        const html = await r.text();
+        if (html && html.length > 500 && /<pre/i.test(html)) return html;
+      } catch (e) {}
+    }
+    return null;
+  }
+  // tira o texto da cifra (o maior bloco <pre>) sem executar nada da página
+  function cifraFromHtml(html) {
+    let doc; try { doc = new DOMParser().parseFromString(html, 'text/html'); } catch (e) { return ''; }
+    let best = '';
+    doc.querySelectorAll('pre').forEach(pre => {
+      pre.querySelectorAll('.tablatura, .tab, script, style').forEach(x => x.remove());
+      const t = pre.textContent || '';
+      if (t.length > best.length) best = t;
+    });
+    return best.replace(/\u00a0/g, ' ');
+  }
+  async function webCifra(s, quiet) {
+    const urls = cifraUrls(s);
+    for (const url of urls) {
+      const html = await getPage(url);
+      if (!html) continue;
+      const text = cifraFromHtml(html);
+      const parsed = C.parseCifra(text);
+      if (parsed.reduce((n, r) => n + r.ch.length, 0) < 4) continue;
+      const r = await cifraApply(s, text);
+      if (!r.ok) continue;
+      s.cifraUrl = url; s.webTried = Date.now();
+      if (s === song) save(); else await store.put(s);
+      renderLib(); queueChanged();
+      if (!quiet) toast('Cifra da internet encontrada (' + (url.includes('cifraclub') ? 'Cifra Club' : 'Cifras.com.br') + ') ' + (r.fit ? 'e encaixada na letra.' : 'e mostrada como texto.'), 5000);
+      return true;
+    }
+    s.webTried = Date.now();
+    if (s === song) save(); else await store.put(s).catch(() => {});
+    return false;
+  }
+  // busca em segundo plano, uma música por vez
+  const webQueue = []; let webBusy = false;
+  function webAsk(id) { if (!webQueue.includes(id)) webQueue.push(id); webRun(); }
+  async function webRun() {
+    if (webBusy) return; webBusy = true;
+    try {
+      while (webQueue.length) {
+        const id = webQueue.shift();
+        const s = (song && song.id === id) ? song : await store.get(id).catch(() => null);
+        if (!s || s.chordSrc === 'colada') continue;
+        if (!s.lyr && !s.title) continue;
+        const ok = await webCifra(s, true);
+        if (ok) toast('Cifra encontrada: ' + (s.title || 'música'), 3000);
+      }
+    } finally { webBusy = false; }
+  }
   async function pegarCifras() {
     const all = await store.all().catch(() => []);
     const byId = {}; all.forEach(s => { byId[s.id] = s; });
     const q = getQ().filter(id => byId[id]);
     const pend = q.filter(id => chordState(byId[id]) !== 'web').concat(all.filter(s => !q.includes(s.id) && chordState(s) !== 'web').map(s => s.id));
     if (!pend.length) { toast('Todas as músicas já têm cifra.'); return; }
+    // primeiro o app tenta sozinho
+    const bar = $('#prepbar'); bar.hidden = false;
+    let found = 0;
+    for (let k = 0; k < pend.length; k++) {
+      bar.innerHTML = `<p>Buscando cifras na internet: ${k + 1} de ${pend.length}${found ? ' · ' + found + ' encontrada(s)' : ''}…</p>`;
+      const s0 = (song && song.id === pend[k]) ? song : byId[pend[k]];
+      try { if (await webCifra(s0, true)) { found++; byId[pend[k]] = s0; } } catch (e) {}
+    }
+    bar.hidden = true;
+    const left = pend.filter(id => byId[id].chordSrc !== 'colada');
+    toast(`Achei ${found} de ${pend.length} cifra(s) sozinho.` + (left.length ? ' As outras: busca manual.' : ''), 5000);
+    pend.length = 0; pend.push(...left);
+    if (!pend.length) { renderLib(); return; }
     let i = 0, done = 0;
     const step = () => {
       if (i >= pend.length) { toast(`Pronto: ${done} cifra(s) colada(s).`, 5000); renderLib(); return; }
@@ -1000,11 +1108,23 @@
     const lastC = s.chords.length ? s.chords[s.chords.length - 1].t + 4 : 0;
     return s.dur || Math.max(lastL, lastC) || 0;
   }
+  // andamento: o marcado no dedo; senão a pulsação medida antes pela escuta
+  function songGrid(s) {
+    const ch = s.chords.filter(c => c.r >= 0);
+    if (s.tapBpm && ch.length) {
+      const P = 60 / s.tapBpm, end = songEnd(s) + 8, beats = [];
+      let t = ch[0].t; while (t - P > 0) t -= P;
+      for (; t < end; t += P) beats.push(Math.round(t * 1000) / 1000);
+      return beats.length >= 8 ? { beats, bpm: s.tapBpm, ph: 0 } : null;
+    }
+    return s.audioOld ? cleanGrid(s.audioOld.grid) : null;
+  }
   function buildRV() {
     rvDirty = false; rvBar = rvRow = -2; rvProx = rvLabel = '#';
     const chords = song.chords.filter(c => c.r >= 0);
     const adj = song.barAdj || {};
-    let B = false && song.grid && chords.length ? C.buildBars(song.chords, song.grid, songEnd(), { bpb: adj.bpb || 4, shift: adj.shift || 0 }) : null;
+    const grid = songGrid(song);
+    let B = grid && chords.length ? C.buildBars(song.chords, grid, songEnd(), { bpb: adj.bpb || 4, shift: adj.shift || 0, lag: 0, half: song.chordSrc === 'colada' }) : null;
     let bars, beatsOk = !!B;
     if (B) {
       bars = B.bars;
@@ -1021,8 +1141,8 @@
     $('#rv-key').textContent = (song.key ? 'Tom: ' + C.keyName(song.key, song.tr, flats()) : '') + (song.chordSrc === 'colada' ? ' · cifra da internet' : '');
     $('#rv-dots').hidden = !beatsOk;
     const hint = $('#rv-hint');
-    hint.hidden = !!chords.length;
-    hint.textContent = song.chordSrc === 'colada' ? 'A cifra desta música está como texto (a letra não é sincronizada): Mais > Ver a letra com cifra.' : 'Esta música ainda não tem cifra: Mais > Cifra da internet, ou peça para alguém da roda mandar.';
+    hint.hidden = !!chords.length && beatsOk;
+    hint.textContent = chords.length ? 'Sem andamento: cada quadro é um acorde. Mais > Marcar o andamento para ver em compassos.' : song.chordSrc === 'colada' ? 'A cifra desta música está como texto (a letra não é sincronizada): Mais > Ver a letra com cifra.' : 'Esta música ainda não tem cifra: Mais > Cifra da internet, ou peça para alguém da roda mandar.';
   }
   function barText(b, i) {
     if (!b) return { h: '', two: false, empty: true };
@@ -1103,6 +1223,7 @@
     modal(`<h3>Modo roda</h3>
       <div class="res">
         <button data-a="view">${rodaGrid ? 'Ver a letra com cifra' : 'Ver a grade de compassos'}</button>
+        ${realChords(song) ? '<button data-a="tap">Marcar o andamento (bater o pulso)</button>' : ''}
         ${rv && rv.beatsOk ? '<button data-a="bars">Ajustar compasso</button>' : ''}
         <button data-a="cifra">Cifra da internet</button>
         <button data-a="mirror">Espelhar letra para o cantor</button>
@@ -1115,11 +1236,41 @@
         b.querySelector('[data-a=view]').onclick = () => { close(); rodaGrid = !rodaGrid; document.body.classList.toggle('gridv', rodaGrid); $('#rodaview').hidden = !rodaGrid; rvDirty = true; lastLine = -2; lastCur = lastNxt = '#'; };
         b.querySelector('[data-a=mirror]').onclick = () => { close(); mirrorStart(); };
         const ba = b.querySelector('[data-a=bars]'); if (ba) ba.onclick = () => { close(); barAdjust(); };
+        const tp = b.querySelector('[data-a=tap]'); if (tp) tp.onclick = () => { close(); tapTempo(); };
         b.querySelector('[data-a=cifra]').onclick = () => { close(); cifraModal(); };
         const qb = b.querySelector('[data-a=queue]'); if (qb) qb.onclick = () => { close(); queuePicker(); };
         const sb = b.querySelector('[data-a=shuf]'); if (sb) sb.onclick = () => { close(); shuffleQueue(); };
         const nb = b.querySelector('[data-a=next]'); if (nb) nb.onclick = () => { close(); nextInQueue(); };
         const fb = b.querySelector('[data-a=first]'); if (fb) fb.onclick = async () => { close(); const s = await store.get(getQ()[0]); if (!s) return; await openSong(s, false, true); if (!roda.on) await enterRoda(true); roda.base = 0; roda.start = performance.now(); updRoda(); rodaQueue(); };
+      });
+  }
+  function tapTempo() {
+    const taps = [];
+    modal(`<h3>Marcar o andamento</h3><p>Toque no botão grande no ritmo do pulso da música (como quem bate o pé), umas 8 vezes ou mais.</p>
+      <button class="primary taptap" data-a="t">Toque no pulso</button>
+      <p class="tapbpm" id="tp-bpm">${song.tapBpm ? 'Atual: ' + song.tapBpm + ' bpm' : '—'}</p>
+      <div class="acts"><button class="ghost" data-a="clr">Tirar o andamento</button><button class="ghost" data-a="x">Cancelar</button><button class="primary" data-a="ok">Salvar</button></div>`,
+      (b, close) => {
+        let bpm = 0;
+        b.querySelector('[data-a=t]').addEventListener('pointerdown', e => {
+          e.preventDefault();
+          const n = performance.now();
+          if (taps.length && n - taps[taps.length - 1] > 2500) taps.length = 0;
+          taps.push(n); if (taps.length > 16) taps.shift();
+          if (taps.length >= 4) {
+            const d = []; for (let i = 1; i < taps.length; i++) d.push(taps[i] - taps[i - 1]);
+            d.sort((x, y) => x - y);
+            bpm = Math.round(60000 / d[Math.floor(d.length / 2)]);
+            b.querySelector('#tp-bpm').textContent = bpm + ' bpm (' + taps.length + ' toques)';
+          } else b.querySelector('#tp-bpm').textContent = 'continue… (' + taps.length + ')';
+        });
+        b.querySelector('[data-a=x]').onclick = close;
+        b.querySelector('[data-a=clr]').onclick = () => { song.tapBpm = 0; save(); rvDirty = true; close(); };
+        b.querySelector('[data-a=ok]').onclick = () => {
+          if (bpm < 40 || bpm > 240) { toast('Toque pelo menos 4 vezes no ritmo.'); return; }
+          song.tapBpm = bpm; song.barAdj = null; save(); rvDirty = true; close();
+          toast('Andamento ' + bpm + ' bpm. Se os compassos ficarem tortos: Mais > Ajustar compasso.', 5000);
+        };
       });
   }
   function barAdjust() {
@@ -1320,6 +1471,7 @@
     await store.put(s);
     const ins = queueInsert(s.id);
     renderLib(); queueChanged();
+    if (s.chordSrc !== 'colada') webAsk(s.id);
     const where = posText(s.id);
     toast((by ? by + ' pôs na fila: ' : 'Na fila: ') + (s.title || 'música') + ' (' + where + ').', 4500);
     reply(n, { st: 'ok', title: s.title || '', pos: where });
@@ -2059,6 +2211,8 @@
   $('#b-back').addEventListener('click', () => { if (prep) prep.stop = true; history.back(); });
   $('#b-queue').addEventListener('click', () => { addToQueue($('#link').value); $('#link').value = ''; });
   $('#q-prep').addEventListener('click', pegarCifras);
+  // músicas da fila sem cifra: tenta sozinho ao abrir o app
+  setTimeout(async () => { if (!$('#home').hidden) { for (const id of getQ()) { const s = await store.get(id).catch(() => null); if (s && s.chordSrc !== 'colada' && Date.now() - (s.webTried || 0) > 6 * 3600 * 1000) webAsk(id); } } }, 3000);
   $('#q-roda').addEventListener('click', startQueueRoda);
   $('#q-mirror').addEventListener('click', () => mirrorStart(false));
   // espelhar também com a tela inicial aberta: publica a fila

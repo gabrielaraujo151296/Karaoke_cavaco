@@ -307,9 +307,16 @@
     const end = Math.max(dur || 0, B[B.length - 1]);
     while (beats[beats.length - 1] + P < end + P * bpb) beats.push(beats[beats.length - 1] + P);
     // o acorde é percebido um pouco depois da troca real: compensa antes de encaixar na batida
-    const LAG = Math.min(0.25, P * 0.35);
-    const snap = t => { t -= LAG; let bd = 1e9, bt = t; for (const b of beats) { const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } } return bd < P * 0.5 ? bt : t; };
-    const ch2 = chords.map(c => ({ t: Math.max(0, snap(c.t)), r: c.r, q: c.q }));
+    const LAG = opt.lag != null ? opt.lag : Math.min(0.25, P * 0.35);
+    // half: troca só no 1º ou no 3º tempo (cifra encaixada pela letra tem horário estimado)
+    const snapFor = ph => t => {
+      t -= LAG; let bd = 1e9, bt = t;
+      beats.forEach((b, i) => { if (opt.half && ((i - ph) % 2 + 2) % 2) return; const d = Math.abs(b - t); if (d < bd) { bd = d; bt = b; } });
+      return bd < P * (opt.half ? 1.1 : 0.5) ? bt : t;
+    };
+    let ch2 = [];
+    const setPh = ph => { const sn = snapFor(ph); ch2 = chords.map(c => ({ t: Math.max(0, sn(c.t)), r: c.r, q: c.q })); };
+    setPh(0);
     const atq = t => { let k = -1; for (let i = 0; i < ch2.length && ch2[i].t <= t + 0.02; i++) k = i; return k >= 0 ? ch2[k] : null; };
     const same = (a, b) => a && b && a.r === b.r && a.q === b.q;
     const mk = (t0, t1) => {
@@ -319,6 +326,7 @@
       return { t0, t1, ch: list.slice(0, 2).map(c => ({ r: c.r, q: c.q })), n: list.filter(c => c.r >= 0).length };
     };
     const build = ph => {
+      setPh(ph);
       const bars = [];
       if (ph > 0) bars.push(mk(Math.max(0, beats[0]), beats[ph]));
       for (let i = ph; i + bpb < beats.length; i += bpb) bars.push(mk(beats[i], beats[i + bpb]));
