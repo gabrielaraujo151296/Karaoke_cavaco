@@ -223,3 +223,7 @@ body.roda .cifra{font-size:18px}
 .st.web{color:#2e7fd0}
 .btnlink{display:flex;align-items:center;justify-content:center;min-height:48px;border-radius:12px;text-decoration:none;color:var(--ink);font-weight:700;border:1px solid var(--line)}
 textarea{width:100%;font:15px/1.4 ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:12px;padding:10px;background:var(--bg);color:var(--ink)}
+.prepst{grid-column:1/-1;margin:0;font-size:14px;color:var(--mut);background:var(--pan);border-radius:10px;padding:8px 12px}
+.pvhost{margin:0;font-size:14px;font-weight:700}
+.pvhost.on{color:#2e9e5b}.pvhost.off{color:#d0402a}
+.cfb{margin-top:6px;min-height:36px;padding:0 10px;border-radius:10px;background:#d0402a;color:#fff;font-weight:700;font-size:14px}

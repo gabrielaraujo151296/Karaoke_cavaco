@@ -161,7 +161,12 @@
       });
       w = {
         kind: 'yt',
-        getTime: () => (p.getCurrentTime ? p.getCurrentTime() : 0),
+        getTime: () => {
+          const v = p.getCurrentTime ? p.getCurrentTime() : 0, n = performance.now();
+          if (v !== w._v) { w._v = v; w._at = n; return v; }
+          return p.getPlayerState && p.getPlayerState() === 1 ? v + Math.min(1.5, (n - (w._at || n)) / 1000) * (w.rate || 1) : v;
+        },
+        rawTime: () => (p.getCurrentTime ? p.getCurrentTime() : 0),
         playing: () => !!p.getPlayerState && p.getPlayerState() === 1,
         seek: t => p.seekTo(Math.max(0, t), true),
         play: () => p.playVideo(), pause: () => p.pauseVideo(),
@@ -629,7 +634,7 @@
     mg.connect(sp); sp.connect(mute); mute.connect(ctx.destination);
     let pL = 0, pH = 0;
     sp.onaudioprocess = e => {
-      if (!player || !player.playing() || !song || performance.now() - movedAt > 700) return;
+      if (!player || !player.playing() || !song || performance.now() - movedAt > 1500) return;
       const a0 = e.inputBuffer.getChannelData(0), a1 = e.inputBuffer.getChannelData(1);
       let s0 = 0, s1 = 0; for (let i = 0; i < a0.length; i++) { s0 += a0[i] * a0[i]; s1 += a1[i] * a1[i]; }
       const l0 = Math.log(1e-10 + s0 / a0.length), l1 = Math.log(1e-10 + s1 / a1.length);
@@ -640,9 +645,9 @@
     listen = { ctx, stream, an, sp, recent: [], live: null, n: 0, timer: 0, dec: 0 };
     let lastRaw = -1, movedAt = 0;
     const advancing = () => {
-      const raw = player.getTime();
+      const raw = player.rawTime ? player.rawTime() : player.getTime();
       if (raw !== lastRaw) { lastRaw = raw; movedAt = performance.now(); }
-      return performance.now() - movedAt < 700;
+      return performance.now() - movedAt < 1500;
     };
     listen.timer = setInterval(() => {
       if (!player || !player.playing() || !advancing()) return;
@@ -797,6 +802,31 @@
         b.querySelector('[data-a=paste]').onclick = async () => { try { b.querySelector('#cf-text').value = await navigator.clipboard.readText(); } catch (e) { b.querySelector('#cf-text').focus(); toast('Segure no campo e cole.'); } };
         b.querySelector('[data-a=ok]').onclick = () => { const t = b.querySelector('#cf-text').value; if (useCifra(t)) close(); };
       });
+  }
+  // aplica a cifra numa música qualquer (a aberta ou outra da fila)
+  async function cifraApply(s, text) {
+    let parsed;
+    try { parsed = C.parseCifra(String(text || '').slice(0, 60000)); } catch (e) { parsed = []; }
+    if (parsed.reduce((n, r) => n + r.ch.length, 0) < 2) return { ok: false, msg: 'Não achei acordes nesse texto. Copie a cifra com os acordes em cima da letra.' };
+    s.paste = parsed; s.chordSrc = 'colada'; s.learnFail = false; s.edited = true; s.grid = null; s.barAdj = null;
+    let fit = false;
+    if (s.lyr && s.lyr.synced && s.lyr.lines.length) {
+      const r = C.alignCifra(parsed, s.lyr.lines, s.offset || 0, songEnd(s));
+      if (r.matched >= 2) { s.chords = r.chords; fit = true; } else s.chords = [];
+    } else s.chords = [];
+    s.key = keyFromChords(s.chords.length ? s.chords : parsed.flatMap(r => r.ch.map((c, i) => ({ t: i, r: c.r, q: c.q }))));
+    if (s === song) { stopListen(); save(); renderAll(); $('#s-sub').textContent = subText(); rvDirty = true; }
+    else { s.updated = Date.now(); await store.put(s); }
+    renderLib(); queueChanged();
+    return { ok: true, fit, msg: fit ? 'Cifra encaixada na letra.' : 'Cifra guardada como texto (a letra não bateu ou não é sincronizada).' };
+  }
+  async function cifraFromRoda(j) {
+    const s = (song && song.id === j.id) ? song : await store.get(j.id).catch(() => null);
+    if (!s) { reply(j.n, { st: 'cifra-err', msg: 'Essa música não está mais na fila.' }); return; }
+    if (s.chordSrc !== 'colada' && realChords(s) > 2 && s.grid && !j.force) { reply(j.n, { st: 'cifra-err', msg: 'Essa música já tem acordes aprendidos.' }); return; }
+    const r = await cifraApply(s, j.text);
+    reply(j.n, { st: r.ok ? 'cifra-ok' : 'cifra-err', msg: r.msg, title: s.title || '' });
+    if (r.ok) toast((j.by ? String(j.by).slice(0, 30) : 'Alguém da roda') + ' mandou a cifra de ' + (s.title || 'uma música') + '.', 5000);
   }
   function useCifra(text) {
     let parsed;
@@ -1338,7 +1368,7 @@
       while (!prep.stop && !prep.err) {
         await new Promise(r => setTimeout(r, 1000));
         if (!player) break;
-        const t = player.getTime();
+        const t = player.rawTime ? player.rawTime() : player.getTime();
         if (player.ended() || (song.dur && t >= song.dur - 0.8)) break;
         const stt = player.state ? player.state() : -1;
         if (Math.abs(t - last) < 0.05 && (stt === 1 || stt === 3)) { still = 0; ads = (ads || 0) + 1; if (ads > 240) { prep.skipped++; break; } prepBar(i, ids.length, true); continue; } // propaganda: espera sem ouvir
@@ -1388,8 +1418,10 @@
     if (!c) { c = Math.random().toString(36).slice(2, 8); try { localStorage.setItem('kc-sala', c); } catch (e) {} }
     return c;
   }
-  function connect(b, onMsg, onStatus) {
-    const cli = window.mqtt.connect(BROKERS[b], { clientId: 'kc' + Math.random().toString(36).slice(2, 10), clean: true, connectTimeout: 8000, reconnectPeriod: 3000, keepalive: 30 });
+  function connect(b, onMsg, onStatus, will) {
+    const o = { clientId: 'kc' + Math.random().toString(36).slice(2, 10), clean: true, connectTimeout: 8000, reconnectPeriod: 3000, keepalive: 30 };
+    if (will) o.will = { topic: will.topic, payload: will.payload, retain: true, qos: 1 };
+    const cli = window.mqtt.connect(BROKERS[b], o);
     cli.on('connect', () => onStatus('ok'));
     cli.on('reconnect', () => onStatus('re'));
     cli.on('offline', () => onStatus('off'));
@@ -1397,17 +1429,27 @@
     if (onMsg) cli.on('message', onMsg);
     return cli;
   }
-  async function mirrorStart() {
-    try { await mqttLib(); } catch (e) { toast('Não consegui carregar o espelhamento.'); return; }
+  async function mirrorStart(quiet) {
+    quiet = quiet === true;
+    try { await mqttLib(); } catch (e) { if (!quiet) toast('Não consegui carregar o espelhamento.'); return; }
+    try { localStorage.setItem('kc-mirror', '1'); } catch (e) {}
     if (!mirror) {
       const code = roomCode();
       mirror = { code, b: 0, ok: false, songKey: '', lastPub: 0, lastT: 0, lastP: null, tries: 0 };
       const start = b => {
         mirror.b = b;
+        const P = 'kcavaco/v1/' + code + '/';
         mirror.cli = connect(b, (topic, msg) => {
           let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
           if (!j || typeof j !== 'object') return;
+          if (topic.startsWith(P + 'chords/')) { receiveChords(j); try { mirror.cli.publish(topic, '', { retain: true, qos: 1 }); } catch (e) {} return; } // recebeu: apaga do servidor
           if (topic.endsWith('/chords')) { receiveChords(j); return; }
+          if (topic.endsWith('/prep')) { prepStatus(j); return; }
+          if (topic.endsWith('/cifra')) {
+            if (!mirror.seen) mirror.seen = new Set();
+            if (!j.n || mirror.seen.has(j.n) || typeof j.id !== 'string' || typeof j.text !== 'string') return; mirror.seen.add(j.n);
+            cifraFromRoda(j); return;
+          }
           if (topic.endsWith('/move')) {
             if (!j || !j.id || (j.at && Date.now() - j.at > 60000)) return;
             if (!mirror.seen) mirror.seen = new Set();
@@ -1428,26 +1470,30 @@
             mirror.ok = true; mirror.songKey = ''; mirror.qKey = ''; mirror.lastPub = 0; mirrorStatus();
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/add', { qos: 1 });
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/chords', { qos: 1 });
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/chords/#', { qos: 1 });
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/prep', { qos: 1 });
+            mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/cifra', { qos: 1 });
+            mirror.cli.publish('kcavaco/v1/' + mirror.code + '/host', '1', { retain: true, qos: 1 });
             mirror.cli.subscribe('kcavaco/v1/' + mirror.code + '/move', { qos: 1 });
           }
-          else if (!mirror.ok && (st === 'err' || st === 'off') && b === 0 && !mirror.tries++) { try { mirror.cli.end(true); } catch (e) {} start(1); mirrorShow(); }
+          else if (!mirror.ok && (st === 'err' || st === 'off') && b === 0 && !mirror.tries++) { try { mirror.cli.end(true); } catch (e) {} start(1); if (!quiet) mirrorShow(); }
           else mirrorStatus(st);
-        });
+        }, { topic: P + 'host', payload: '0' });
       };
       start(0);
     }
-    mirrorShow();
+    if (!quiet) mirrorShow();
   }
   function mirrorURL() { return location.origin + location.pathname + '?sala=' + mirror.code; }
   // tenta um servidor e, se não conectar, o outro (o link é sempre o mesmo)
-  function connectAny(b, onMsg, onStatus) {
+  function connectAny(b, onMsg, onStatus, will) {
     let cur = b, ok = false, cli;
     const go = () => {
       cli = connect(cur, onMsg, st => {
         if (st === 'ok') ok = true;
         if (!ok && (st === 'err' || st === 'off')) { try { cli.end(true); } catch (e) {} cur = 1 - cur; setTimeout(go, 1500); onStatus('re'); return; }
         onStatus(st);
-      });
+      }, will);
     };
     go();
     return { publish: (...x) => cli.publish(...x), subscribe: (...x) => cli.subscribe(...x), ready: () => !!(cli && cli.connected) };
@@ -1505,7 +1551,7 @@
     if (!mirror || !mirror.ok) return;
     const q = getQ();
     const songs = await Promise.all(q.map(id => store.get(id).catch(() => null)));
-    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: realChords(s) && s.grid ? 1 : 0, dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
+    const list = songs.filter(Boolean).map(s => ({ id: s.id, t: s.title || 'Buscando…', by: s.by || '', src: s.src, vid: s.vid, c: realChords(s) && s.grid ? 1 : 0, st: chordState(s), dur: s.dur || (s.lyr && s.lyr.dur) || 0 }));
     mirror.cli.publish('kcavaco/v1/' + mirror.code + '/queue', JSON.stringify({ cur: curQ || (song ? song.id : ''), list }), { retain: true, qos: 1 });
   }
   // imagem com a logo, o QR code e o link, para mandar no grupo da roda
@@ -1542,7 +1588,36 @@
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     toast('Imagem do QR code salva nos downloads.');
   }
-  function mirrorStop() { if (!mirror) return; try { mirror.cli.end(true); } catch (e) {} mirror = null; toast('Espelhamento parado.'); }
+  function mirrorStop() {
+    if (!mirror) return;
+    try { localStorage.removeItem('kc-mirror'); } catch (e) {}
+    try { mirror.cli.publish('kcavaco/v1/' + mirror.code + '/host', '0', { retain: true, qos: 1 }); } catch (e) {}
+    setTimeout(() => { try { mirror && mirror.cli.end(); } catch (e) {} }, 300);
+    const m = mirror; mirror = null; setTimeout(() => { try { m.cli.end(); } catch (e) {} }, 400);
+    toast('Espelhamento parado.');
+  }
+  // o que o preparador está fazendo (aparece na tela inicial)
+  let prepInfo = null;
+  function prepStatus(j) {
+    prepInfo = { st: String(j.st || ''), t: String(j.t || '').slice(0, 120), pct: num(j.pct, -1), at: Date.now(), done: num(j.done, 0), fail: num(j.fail, 0) };
+    drawPrepStatus();
+  }
+  function drawPrepStatus() {
+    const el = $('#prep-st'); if (!el) return;
+    if (!prepInfo || prepInfo.st === 'off' || Date.now() - prepInfo.at > 5 * 60 * 1000) { el.hidden = true; return; }
+    const i = prepInfo, nome = i.t ? ': ' + i.t : '';
+    const msg = i.st === 'ouvindo' ? 'ouvindo' + nome + (i.pct >= 0 ? ' (' + i.pct + '%)' : '')
+      : i.st === 'propaganda' ? 'esperando propaganda' + nome
+      : i.st === 'toque' ? 'precisa de um toque no play' + nome
+      : i.st === 'medindo' ? 'medindo o ruído'
+      : i.st === 'esperando' ? 'tudo pronto, esperando músicas novas'
+      : i.st === 'parado' ? 'parado'
+      : i.st === 'aguardando' ? 'conectado, esperando tocarem em Começar nele'
+      : i.st === 'conectando' ? 'conectando' : 'ligado';
+    el.hidden = false;
+    el.textContent = 'Preparador: ' + msg + (i.done || i.fail ? ` · ${i.done} pronta(s)${i.fail ? ', ' + i.fail + ' falhou' : ''}` : '');
+  }
+  setInterval(drawPrepStatus, 30000);
   function mirrorTick(t) {
     if (!mirror || !mirror.ok || !song) return;
     const L = song.lyr;
@@ -1623,7 +1698,18 @@
     pv.insertBefore($('#playerbox'), $('#pv-start'));
     document.title = 'Preparador · Karaokê Ojuara';
     const st = $('#pv-st'), log = $('#pv-log');
-    const say = (m) => { st.textContent = m; };
+    const stats = { done: 0, fail: 0 };
+    let hostOn = null, lastStatus = '', cli = null;
+    // conta para o celular do cavaco o que está fazendo
+    const status = (stt, extra) => {
+      const o = Object.assign({ st: stt, t: song ? song.title : '', done: stats.done, fail: stats.fail }, extra || {});
+      const k = JSON.stringify(o); if (k === lastStatus) return; lastStatus = k;
+      try { cli && cli.ready() && cli.publish(pre + 'prep', JSON.stringify(Object.assign(o, { at: Date.now() })), { qos: 0, retain: true }); } catch (e) {}
+    };
+    const say = (m) => {
+      st.textContent = m + (hostOn === false ? ' · Celular do cavaco desconectado: as cifras ficam guardadas e chegam quando ele ligar o espelhamento.' : '');
+      status(/^Ouvindo/.test(m) ? 'ouvindo' : /^Propaganda/.test(m) ? 'propaganda' : /não deixou/.test(m) ? 'toque' : /^Medindo/.test(m) ? 'medindo' : /^Tudo pronto/.test(m) ? 'esperando' : /^Parado/.test(m) ? 'parado' : /^Conectado/.test(m) ? 'aguardando' : /^Conectando/.test(m) ? 'conectando' : 'outro', { pct: (m.match(/(\d+)%/) || [])[1] ? +m.match(/(\d+)%/)[1] : -1 });
+    };
     const addLog = (m) => { const li = document.createElement('li'); li.textContent = m; log.prepend(li); };
     try { await mqttLib(); } catch (e) { say('Sem internet.'); return; }
     const pre = 'kcavaco/v1/' + code + '/';
@@ -1635,7 +1721,8 @@
     const updFix = () => { const f = fixed(); $('#pv-fix').textContent = f && f.code === code ? 'Deixar de abrir sempre como preparador' : 'Abrir sempre como preparador neste celular'; };
     $('#pv-fix').onclick = () => { const f = fixed(); try { if (f && f.code === code) localStorage.removeItem('kc-prep'); else localStorage.setItem('kc-prep', JSON.stringify({ code, b })); } catch (e) {} updFix(); toast(fixed() ? 'Pronto: instale o app neste celular (menu ⋮ > Instalar app) e ele já abre aqui.' : 'Ok, o app volta a abrir na tela inicial.', 6000); };
     updFix();
-    const cli = connectAny(b, (topic, msg) => {
+    cli = connectAny(b, (topic, msg) => {
+      if (topic === pre + 'host') { hostOn = String(msg) === '1'; $('#pv-host').textContent = hostOn ? 'Celular do cavaco: conectado' : 'Celular do cavaco: desconectado (abra o app e o Espelhar)'; $('#pv-host').className = 'pvhost ' + (hostOn ? 'on' : 'off'); return; }
       if (topic !== pre + 'queue') return;
       let nq; try { nq = JSON.parse(msg.toString()); } catch (e) { return; }
       if (!nq || !Array.isArray(nq.list)) return;
@@ -1645,7 +1732,7 @@
       Q.list.forEach(x => { if (x.c) tried.delete(x.id); }); // cifra apagada depois volta a ser preparada
       if (running && !song) loop();
       if (!running) say('Conectado. ' + Q.list.filter(x => !x.c).length + ' música(s) da fila sem acordes. Toque em Começar.');
-    }, s => { if (s === 'ok') cli.subscribe(pre + 'queue', { qos: 1 }); else if (!running) say('Conectando…'); });
+    }, s => { if (s === 'ok') { cli.subscribe(pre + 'queue', { qos: 1 }); cli.subscribe(pre + 'host', { qos: 1 }); } else if (!running) say('Conectando…'); }, { topic: pre + 'prep', payload: JSON.stringify({ st: 'off' }) });
     $('#pv-mbtn').onclick = () => startMeter();
     pv.querySelectorAll('[data-rate]').forEach(x => x.onclick = () => { rate = +x.dataset.rate; pv.querySelectorAll('[data-rate]').forEach(y => y.setAttribute('aria-pressed', y === x)); });
     let lock = null;
@@ -1686,7 +1773,7 @@
         let lastT = -1, movedAt = performance.now(), started = false, adSec = 0;
         while (listen && running && !prep.stop && !prep.err) {
           await new Promise(r => setTimeout(r, 1000));
-          const t = player.getTime(), stt = player.state ? player.state() : (player.playing() ? 1 : 2);
+          const t = player.rawTime ? player.rawTime() : player.getTime(), stt = player.state ? player.state() : (player.playing() ? 1 : 2);
           if (t !== lastT) { lastT = t; movedAt = performance.now(); if (t > 0.5) started = true; }
           if ((!player.vidNow || player.vidNow() === song.vid) && player.duration() > 0) song.dur = player.duration();
           if (player.ended() && started) break;
@@ -1714,12 +1801,13 @@
       } else prep.err = true;
       const ok = !prep.err && realChords(song) > 2;
       if (ok) {
-        cli.publish(pre + 'chords', JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur, rate, cov: coverage() }), { qos: 1 });
+        cli.publish(pre + 'chords/' + song.id.replace(':', '_'), JSON.stringify({ id: song.id, chords: song.chords, key: song.key, grid: song.grid, dur: song.dur, rate, cov: coverage() }), { qos: 1, retain: true });
+        stats.done++;
         const mg = meter.on && meter.mus != null && meter.amb != null ? Math.round(meter.mus - meter.amb) : null;
         addLog('Pronta: ' + item.t + ' (' + realChords(song) + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + (mg != null ? ', margem ' + mg + ' dB' + (mg < 12 ? ' — pode ter erros' : '') : '') + ')');
       } else {
         addLog((prep.stop || !running ? 'Parada: ' : 'Não deu: ') + item.t);
-        if (!prep.stop && running) cli.publish(pre + 'chords', JSON.stringify({ id: song.id, fail: 1 }), { qos: 1 });
+        if (!prep.stop && running) { cli.publish(pre + 'chords/' + song.id.replace(':', '_'), JSON.stringify({ id: song.id, fail: 1 }), { qos: 1, retain: true }); stats.fail++; }
       }
       if (player && player !== ytPl) player.destroy();
       player = null; song = null; prep = null;
@@ -1736,7 +1824,8 @@
     const st = $('#sg-st');
     let S = null, clk = null, li = -2, Q = null, cli = null;
     const pre = 'kcavaco/v1/' + code + '/';
-    const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
+    const needs = x => ['fail', 'none', 'part', 'fast'].includes(x.st);
+    const qList = () => !Q || !Q.list.length ? '<p>Fila vazia.</p>' : Q.list.map((x, i) => `<div class="gqi"><span>${i + 1}. ${esc(x.t)}${x.id === Q.cur ? ' · <b>tocando</b>' : ''}${x.by ? `<br><small>pedida por ${esc(x.by)}</small>` : ''}${x.st === 'web' ? '<br><small>cifra da internet</small>' : needs(x) ? `<br><button class="cfb" data-cf="${esc(x.id)}">Sem cifra: mandar cifra</button>` : ''}</span><button class="mv" data-mv="-1" data-id="${esc(x.id)}" aria-label="Subir"${i === 0 ? ' disabled' : ''}>&#8593;</button><button class="mv" data-mv="1" data-id="${esc(x.id)}" aria-label="Descer"${i === Q.list.length - 1 ? ' disabled' : ''}>&#8595;</button></div>`).join('');
     const pending = {};
     const posOf = id => {
       if (!Q) return '';
@@ -1758,6 +1847,27 @@
       $('#sg-link').value = '';
       toast('Pedido enviado. Conferindo a fila…', 20000);
     };
+    const sendCifra = x => {
+      const url = 'https://www.google.com/search?q=' + encodeURIComponent('cifra ' + x.t);
+      modal(`<h3>Mandar cifra</h3><p><b>${esc(x.t)}</b></p><p>1. Abra a busca e entre na cifra (se o site tiver, escolha a simplificada).<br>2. Segure no texto, <b>Selecionar tudo</b>, <b>Copiar</b>.<br>3. Volte aqui, cole e mande.</p>
+        <a class="ghost btnlink" href="${esc(url)}" target="_blank" rel="noopener">Buscar a cifra</a>
+        <textarea id="cf-text" rows="7" placeholder="Cole aqui a cifra (acordes em cima da letra)"></textarea>
+        <div class="acts"><button class="ghost" data-a="paste">Colar</button><button class="ghost" data-a="x">Cancelar</button><button class="primary" data-a="ok">Mandar</button></div>`,
+        (bx, close) => {
+          bx.querySelector('[data-a=x]').onclick = close;
+          bx.querySelector('[data-a=paste]').onclick = async () => { try { bx.querySelector('#cf-text').value = await navigator.clipboard.readText(); } catch (e) { bx.querySelector('#cf-text').focus(); } };
+          bx.querySelector('[data-a=ok]').onclick = () => {
+            const text = bx.querySelector('#cf-text').value;
+            if (C.parseCifra(text).reduce((n, r) => n + r.ch.length, 0) < 2) { toast('Não achei acordes nesse texto. Copie a cifra com os acordes em cima da letra.', 5000); return; }
+            if (!cli || !cli.ready()) { toast('Ainda conectando à roda.'); return; }
+            let by = ''; try { by = localStorage.getItem('kc-nome') || ''; } catch (e) {}
+            const n = Math.random().toString(36).slice(2, 12);
+            pending[n] = { url: '', by, t: setTimeout(() => { delete pending[n]; }, 20000) };
+            cli.publish(pre + 'cifra', JSON.stringify({ id: x.id, text: text.slice(0, 60000), by, n, at: Date.now() }), { qos: 1 });
+            close(); toast('Cifra enviada…', 8000);
+          };
+        });
+    };
     const onReply = j => {
       const pd = pending[j.n]; if (!pd) return;
       clearTimeout(pd.t); delete pending[j.n];
@@ -1766,6 +1876,8 @@
       else if (j.st === 'moved') tell('Já estava na fila', `<b>${esc(j.title || 'Essa música')}</b> já estava na fila e subiu para <b>${esc(j.pos)}</b>.`);
       else if (j.st === 'dup') tell('Já está na fila', `<b>${esc(j.title || 'Essa música')}</b> já está na fila, e perto: <b>${esc(j.pos)}</b>.`);
       else if (j.st === 'ver') tell('Já tem essa música na fila', `Parece outra versão de <b>${esc(j.other || 'uma música da fila')}</b>. Ela ${j.moved ? 'subiu para' : 'já está em'} <b>${esc(j.pos)}</b>.`, () => send(pd.url, pd.by, true));
+      else if (j.st === 'cifra-ok') toast('Cifra recebida: ' + (j.title || 'música') + '. ' + (j.msg || ''), 6000);
+      else if (j.st === 'cifra-err') tell('A cifra não entrou', esc(j.msg || 'Tente de novo.'));
       else tell('Não deu para pedir', esc(j.msg || 'Tente outro link.'));
     };
     $('#sg-form').addEventListener('submit', e => {
@@ -1795,6 +1907,8 @@
         (bx, close) => {
           bx.querySelector('[data-a=x]').onclick = () => { try { localStorage.setItem('kc-nome', bx.querySelector('#gn2').value.trim()); } catch (e) {} close(); };
           bx.querySelector('#gq').addEventListener('click', e => {
+            const cf = e.target.closest('[data-cf]');
+            if (cf) { const x = Q.list.find(y => y.id === cf.dataset.cf); if (x) sendCifra(x); return; }
             const m = e.target.closest('[data-mv]'); if (!m || m.disabled || !cli || !cli.ready()) return;
             cli.publish(pre + 'move', JSON.stringify({ id: m.dataset.id, d: +m.dataset.mv, at: Date.now(), n: Math.random().toString(36).slice(2) }), { qos: 1 });
             const i = Q.list.findIndex(x => x.id === m.dataset.id), k = i + +m.dataset.mv;
@@ -1818,7 +1932,7 @@
       if (topic === pre + 'reply') { onReply(j); return; }
       if (topic === pre + 'queue') {
         if (!Array.isArray(j.list)) return;
-        j.list = j.list.filter(x => x && typeof x.id === 'string').map(x => ({ id: x.id, t: String(x.t || 'Música').slice(0, 200), by: String(x.by || '').slice(0, 30) }));
+        j.list = j.list.filter(x => x && typeof x.id === 'string').map(x => ({ id: x.id, t: String(x.t || 'Música').slice(0, 200), by: String(x.by || '').slice(0, 30), st: String(x.st || '') }));
         Q = j; const g = document.getElementById('gq'); if (g) g.innerHTML = qList(); $('#sg-q').textContent = 'Ver fila' + (Q.list.length ? ' (' + Q.list.length + ')' : ''); }
     }, s => { st.textContent = s === 'ok' ? 'Conectado' : 'Reconectando…'; if (s === 'ok') cli.subscribe(pre + '#', { qos: 1 }); });
     const drawSong = () => {
@@ -1886,10 +2000,10 @@
   $('#b-queue').addEventListener('click', () => { addToQueue($('#link').value); $('#link').value = ''; });
   $('#q-prep').addEventListener('click', prepAsk);
   $('#q-roda').addEventListener('click', startQueueRoda);
-  $('#q-mirror').addEventListener('click', mirrorStart);
+  $('#q-mirror').addEventListener('click', () => mirrorStart(false));
   // espelhar também com a tela inicial aberta: publica a fila
   setInterval(() => { if (mirror && mirror.ok && (!song || $('#song').hidden)) { const qk = getQ().join(',') + '|' + curQ; if (qk !== mirror.qKey) { mirror.qKey = qk; pubQueue(); } } }, 1500);
-  $('#b-mirror').addEventListener('click', mirrorStart);
+  $('#b-mirror').addEventListener('click', () => mirrorStart(false));
   $('#b-cifra').addEventListener('click', cifraModal);
   $('#b-redo').addEventListener('click', () => {
     const inQ = getQ().includes(song.id);
@@ -1938,6 +2052,8 @@
   if (!qs.get('sala')) { let f = null; try { f = JSON.parse(localStorage.getItem('kc-prep') || 'null'); } catch (e) {} if (f && typeof f.code === 'string') { preparerMode(f.code.replace(/[^a-z0-9]/gi, ''), Math.min(1, +f.b || 0)); return; } }
   if (qs.get('sala') && qs.has('prep')) { preparerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
   if (qs.get('sala')) { singerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
+  // o espelhamento volta sozinho se estava ligado
+  try { if (localStorage.getItem('kc-mirror') === '1') mirrorStart(true); } catch (e) {}
   if (shared) {
     history.replaceState(null, '', location.pathname); $('#link').value = shared;
     if (getQ().length) modal(`<h3>Música recebida</h3><div class="acts"><button class="ghost" data-a="o">Abrir agora</button><button class="primary" data-a="q">Pôr na fila</button></div>`,

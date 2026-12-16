@@ -26,6 +26,7 @@
     <button id="q-prep" class="ghost">Aprender pendentes</button>
     <button id="q-shuffle" class="ghost">Embaralhar fila</button>
     <button id="q-mirror" class="ghost">Espelhar</button>
+    <p id="prep-st" class="prepst" hidden></p>
   </section>
   <form id="f-link" class="linkbox" action="javascript:void 0">
     <label for="link">Cole o link do YouTube ou de uma música do Spotify</label>
@@ -110,6 +111,7 @@
 <main id="prepview" class="view prepv" hidden>
   <header class="top"><img class="logo" src="logo.jpg" alt="Ojuara Luthier"><h1>Preparador de acordes</h1></header>
   <p class="hint">Deixe este celular longe da roda, com volume alto e tela ligada. Ele toca as músicas da fila que ainda não têm acordes e manda as cifras para o celular do cavaco.</p>
+  <p id="pv-host" class="pvhost">Celular do cavaco: verificando…</p>
   <p id="pv-st" class="pvst">Conectando…</p>
   <div class="row pvrate"><button class="chip" data-rate="1" aria-pressed="true">Normal</button><button class="chip" data-rate="1.5" aria-pressed="false">1,5×</button><button class="chip" data-rate="2" aria-pressed="false">2×</button></div>
   <p class="hint">Normal é o mais preciso. 1,5× ainda vai bem; 2× erra bem mais.</p>
