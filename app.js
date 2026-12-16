@@ -22,6 +22,18 @@
     const t = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} }, ms || 9000);
     return fetch(url, ac ? { signal: ac.signal } : undefined).finally(() => clearTimeout(t));
   }
+  async function fetchText(url, ms) {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer;
+    const dead = new Promise((_, rej) => { timer = setTimeout(() => { try { ac && ac.abort(); } catch (e) {} const er = new Error('demorou demais'); er.name = 'AbortError'; rej(er); }, ms); });
+    try {
+      return await Promise.race([dead, (async () => {
+        const r = await fetch(url, ac ? { signal: ac.signal } : undefined);
+        const text = await r.text();
+        return { ok: r.ok, status: r.status, text };
+      })()]);
+    } finally { clearTimeout(timer); }
+  }
   function withTimeout(pr, ms, msg) {
     return new Promise((res, rej) => { const t = setTimeout(() => rej(new Error(msg || 'tempo esgotado')), ms); pr.then(v => { clearTimeout(t); res(v); }, e => { clearTimeout(t); rej(e); }); });
   }
@@ -813,7 +825,8 @@
         b.querySelector('[data-a=ok]').onclick = () => { const t = b.querySelector('#cf-text').value; if (useCifra(t)) close(); };
         b.querySelector('[data-a=auto]').onclick = async e => {
           e.target.disabled = true; e.target.textContent = 'Buscando…';
-          const ok = await webCifra(song, false);
+          let ok = false;
+          try { ok = await webCifra(song, false); } catch (er) { ok = false; }
           if (ok) { close(); renderAll(); } else { e.target.disabled = false; e.target.textContent = 'Buscar sozinho na internet'; const d = document.querySelector('#cf-diag'); if (d) { d.open = true; d.querySelector('pre').textContent = diagText(); } toast('Não achei automaticamente. O diagnóstico está aberto embaixo.', 5000); }
         };
       });
@@ -910,9 +923,9 @@
   async function getPage(url, log) {
     const tries = PROXIES.map(([name, mk, kind]) => (async () => {
       let r;
-      try { r = await fetchT(mk(url), 9000); } catch (e) { log.push(name + ': ' + (e && e.name === 'AbortError' ? 'demorou demais' : 'sem resposta')); throw 0; }
+      try { r = await fetchText(mk(url), 9000); } catch (e) { log.push(name + ': ' + (e && e.name === 'AbortError' ? 'demorou demais' : 'sem resposta')); throw 0; }
       if (!r.ok) { log.push(name + ': erro ' + r.status); throw 0; }
-      let html = await r.text().catch(() => '');
+      let html = r.text || '';
       if (kind === 'json') { try { html = JSON.parse(html).contents || ''; } catch (e) { html = ''; } }
       if (!html || html.length < 500) { log.push(name + ': página vazia'); throw 0; }
       if (/just a moment|cf-chl|captcha|access denied/i.test(html.slice(0, 4000)) && !/<pre/i.test(html)) { log.push(name + ': o site bloqueou'); throw 0; }
@@ -939,10 +952,18 @@
   }
   function saveWebLog(s, log) { try { localStorage.setItem('kc-weblog', JSON.stringify({ t: new Date().toLocaleString('pt-BR'), song: s.title || '', log: log.slice(0, 60) })); } catch (e) {} }
   async function webCifra(s, quiet) {
+    let done = false;
+    const guard = new Promise(res => setTimeout(() => { if (!done) res('tempo'); }, 60000));
+    const r = await Promise.race([webCifraInner(s, quiet).then(v => { done = true; return v; }, e => { done = true; report(e); return false; }), guard]);
+    if (r === 'tempo') { try { const d = JSON.parse(localStorage.getItem('kc-weblog') || 'null') || { log: [] }; } catch (e) {} saveWebLog(s, ['A busca passou de 1 minuto e foi interrompida.']); return false; }
+    return r;
+  }
+  async function webCifraInner(s, quiet) {
     const urls = cifraUrls(s), log = [];
+    const step = m => { log.push(m); const b = document.querySelector('[data-a=auto]'); if (b && b.disabled) b.textContent = 'Buscando… ' + m.slice(0, 40); };
     if (!urls.length) log.push('Sem artista ou nome da música para montar o endereço.');
     for (const url of urls) {
-      log.push('→ ' + url.replace('https://www.', ''));
+      step('→ ' + url.replace('https://www.', ''));
       const html = await getPage(url, log);
       if (!html) continue;
       const text = cifraFromHtml(html);
