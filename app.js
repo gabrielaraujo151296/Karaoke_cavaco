@@ -166,6 +166,9 @@
         ended: () => !!p.getPlayerState && p.getPlayerState() === 0,
         duration: () => (p.getDuration ? p.getDuration() : 0),
         meta: () => { const d = p.getVideoData ? p.getVideoData() : {}; return { title: d.title || '', author: d.author || '' }; },
+        state: () => (p.getPlayerState ? p.getPlayerState() : -1),
+        vidNow: () => { try { return (p.getVideoData() || {}).video_id || ''; } catch (e) { return ''; } },
+        cue: v => { try { p.cueVideoById({ videoId: v }); } catch (e) {} },
         destroy: () => { try { p.destroy(); } catch (e) {} }
       };
     });
@@ -620,7 +623,7 @@
     mg.connect(sp); sp.connect(mute); mute.connect(ctx.destination);
     let pL = 0, pH = 0;
     sp.onaudioprocess = e => {
-      if (!player || !player.playing() || !song) return;
+      if (!player || !player.playing() || !song || performance.now() - movedAt > 700) return;
       const a0 = e.inputBuffer.getChannelData(0), a1 = e.inputBuffer.getChannelData(1);
       let s0 = 0, s1 = 0; for (let i = 0; i < a0.length; i++) { s0 += a0[i] * a0[i]; s1 += a1[i] * a1[i]; }
       const l0 = Math.log(1e-10 + s0 / a0.length), l1 = Math.log(1e-10 + s1 / a1.length);
@@ -629,8 +632,14 @@
       if (t > 0) song.onset[Math.round(t * 50)] = Math.round(fl * 1000) / 1000;
     };
     listen = { ctx, stream, an, sp, recent: [], live: null, n: 0, timer: 0, dec: 0 };
+    let lastRaw = -1, movedAt = 0;
+    const advancing = () => {
+      const raw = player.getTime();
+      if (raw !== lastRaw) { lastRaw = raw; movedAt = performance.now(); }
+      return performance.now() - movedAt < 700;
+    };
     listen.timer = setInterval(() => {
-      if (!player || !player.playing()) return;
+      if (!player || !player.playing() || !advancing()) return;
       an.getFloatFrequencyData(buf);
       const f = C.chromaFromSpectrum(buf, ctx.sampleRate, an.fftSize);
       const t = player.getTime() - lagReal * (player.rate || 1); // meia janela de análise + atraso do microfone
@@ -1259,12 +1268,15 @@
       pl.seek(0);
       await startListen(true);
       if (!listen) { prep.stop = true; break; }
-      let still = 0, last = -1;
+      let still = 0, last = -1, ads = 0;
       while (!prep.stop && !prep.err) {
         await new Promise(r => setTimeout(r, 1000));
         if (!player) break;
         const t = player.getTime();
         if (player.ended() || (song.dur && t >= song.dur - 0.8)) break;
+        const stt = player.state ? player.state() : -1;
+        if (Math.abs(t - last) < 0.05 && (stt === 1 || stt === 3)) { still = 0; ads = (ads || 0) + 1; if (ads > 240) { prep.skipped++; break; } prepBar(i, ids.length, true); continue; } // propaganda: espera sem ouvir
+        ads = 0;
         still = Math.abs(t - last) < 0.05 ? still + 1 : 0; last = t;
         if (still >= 8) { player.play(); if (still >= 20) { prep.skipped++; break; } }
       }
@@ -1274,9 +1286,11 @@
       prep.done++;
     }
   }
-  function prepBar(i, n) {
+  function prepBar(i, n, ad) {
     const b = $('#prepbar'); b.hidden = false;
-    b.innerHTML = `<p>Aprendendo pendentes: música ${i + 1} de ${n}. Deixe tocar até o fim.</p><div class="row"><button class="ghost" data-p="skip">Pular esta</button><button class="primary" data-p="stop">Parar</button></div>`;
+    const msg = ad ? `Música ${i + 1} de ${n}: propaganda tocando. Esperando acabar sem ouvir.` : `Aprendendo pendentes: música ${i + 1} de ${n}. Deixe tocar até o fim.`;
+    if (b.dataset.msg === msg) return; b.dataset.msg = msg;
+    b.innerHTML = `<p>${msg}</p><div class="row"><button class="ghost" data-p="skip">Pular esta</button><button class="primary" data-p="stop">Parar</button></div>`;
     b.querySelector('[data-p=stop]').onclick = () => { if (prep) prep.stop = true; };
     b.querySelector('[data-p=skip]').onclick = () => { if (prep) prep.err = true; };
   }
@@ -1536,8 +1550,14 @@
     const addLog = (m) => { const li = document.createElement('li'); li.textContent = m; log.prepend(li); };
     try { await mqttLib(); } catch (e) { say('Sem internet.'); return; }
     const pre = 'kcavaco/v1/' + code + '/';
-    let Q = null, running = false, rate = 1;
+    let Q = null, running = false, rate = 1, ytPl = null;
     const tried = new Set();
+    const showTap = on => { const el = $('#pv-tap'); if (on === !el.hidden) return; el.hidden = !on; if (on) { $('#playerbox').scrollIntoView({ behavior: 'smooth', block: 'center' }); try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {} } };
+    // celular dedicado: abrir sempre como preparador
+    const fixed = () => { try { return JSON.parse(localStorage.getItem('kc-prep') || 'null'); } catch (e) { return null; } };
+    const updFix = () => { const f = fixed(); $('#pv-fix').textContent = f && f.code === code ? 'Deixar de abrir sempre como preparador' : 'Abrir sempre como preparador neste celular'; };
+    $('#pv-fix').onclick = () => { const f = fixed(); try { if (f && f.code === code) localStorage.removeItem('kc-prep'); else localStorage.setItem('kc-prep', JSON.stringify({ code, b })); } catch (e) {} updFix(); toast(fixed() ? 'Pronto: instale o app neste celular (menu ⋮ > Instalar app) e ele já abre aqui.' : 'Ok, o app volta a abrir na tela inicial.', 6000); };
+    updFix();
     const cli = connectAny(b, (topic, msg) => {
       if (topic !== pre + 'queue') return;
       let nq; try { nq = JSON.parse(msg.toString()); } catch (e) { return; }
@@ -1568,26 +1588,52 @@
       song = { id: item.id, src: item.src, vid: item.vid, title: item.t, frames: {}, onset: {}, chords: [], key: null, grid: null, tr: 0, simple: false, lyr: null, offset: 0, edited: false, dur: item.dur || 0, updated: Date.now() };
       say('Ouvindo: ' + item.t);
       prep = { rate, stop: false, err: false };
-      const box = $('#playerbox'); box.className = 'playerbox ' + song.src; box.innerHTML = '<div id="player"></div>';
-      try { player = await withTimeout(song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid), 25000, 'player'); } catch (e) { player = null; addLog('O player não abriu: ' + item.t); }
+      // um player só para a noite toda: depois do primeiro toque no play, as próximas começam sozinhas
+      try {
+        if (song.src === 'yt' && ytPl) { player = ytPl; player.cue(song.vid); }
+        else {
+          if (ytPl) { ytPl.destroy(); ytPl = null; }
+          const box = $('#playerbox'); box.className = 'playerbox ' + song.src; box.innerHTML = '<div id="player"></div>';
+          player = await withTimeout(song.src === 'yt' ? makeYT(song.vid) : makeSP(song.vid), 25000, 'player');
+          if (player.kind === 'yt') ytPl = player;
+        }
+      } catch (e) { player = null; addLog('O player não abriu: ' + item.t); }
       if (player) {
+        if (player.vidNow) for (let i = 0; i < 20 && player.vidNow() !== song.vid; i++) await new Promise(r => setTimeout(r, 250));
+        song.dur = 0;
         if (meter.on) { say('Medindo o ruído antes de ' + item.t + '…'); meter.recent = []; meter.mus = null; await new Promise(r => setTimeout(r, 2500)); }
         if (rate !== 1) player.setRate(rate);
-        player.seek(0);
+        player.seek(0); player.play();
         await startListen(true);
         if (!listen) { running = false; addLog('Microfone indisponível: preparo parado.'); }
-        let still = 0, last = -1;
+        let lastT = -1, movedAt = performance.now(), started = false, adSec = 0;
         while (listen && running && !prep.stop && !prep.err) {
           await new Promise(r => setTimeout(r, 1000));
-          const t = player.getTime();
-          if (player.ended() || (song.dur && t >= song.dur - 0.8)) break;
-          still = Math.abs(t - last) < 0.05 ? still + 1 : 0; last = t;
-          if (still >= 6) player.play();
-          if (still >= 20) { prep.err = true; break; }
-          if (song.dur) say('Ouvindo: ' + item.t + ' · ' + Math.round(t / song.dur * 100) + '%');
+          const t = player.getTime(), stt = player.state ? player.state() : (player.playing() ? 1 : 2);
+          if (t !== lastT) { lastT = t; movedAt = performance.now(); if (t > 0.5) started = true; }
+          if ((!player.vidNow || player.vidNow() === song.vid) && player.duration() > 0) song.dur = player.duration();
+          if (player.ended() && started) break;
+          if (started && song.dur && t >= song.dur - 0.8) break;
+          const frozen = performance.now() - movedAt;
+          if (frozen > 2500) {
+            if (stt === 1 || stt === 3) {
+              // "tocando" mas o tempo da música parado: é propaganda
+              adSec++; showTap(false);
+              say('Propaganda tocando: esperando acabar sem ouvir. Se aparecer "Pular", pode tocar.');
+              if (adSec > 240) { addLog('Propaganda longa demais: ' + item.t); prep.err = true; break; }
+            } else {
+              // parado: o celular não deixou começar sozinho
+              if (frozen > 3500 && frozen < 9000) player.play();
+              if (frozen > 6000) { showTap(true); say('O celular não deixou começar sozinho. Toque no play do vídeo: depois as próximas seguem sozinhas.'); }
+            }
+          } else {
+            adSec = 0; showTap(false);
+            if (song.dur) say('Ouvindo: ' + item.t + ' · ' + Math.round(t / song.dur * 100) + '%');
+          }
         }
+        showTap(false);
         stopListen();
-        player.pause();
+        try { player.pause(); if (rate !== 1) player.setRate(1); } catch (e) {}
       } else prep.err = true;
       const ok = !prep.err && realChords(song) > 2;
       if (ok) {
@@ -1595,8 +1641,8 @@
         const mg = meter.on && meter.mus != null && meter.amb != null ? Math.round(meter.mus - meter.amb) : null;
         addLog('Pronta: ' + item.t + ' (' + realChords(song) + ' acordes' + (song.grid ? ', ' + song.grid.bpm + ' bpm' : '') + (mg != null ? ', margem ' + mg + ' dB' + (mg < 12 ? ' — pode ter erros' : '') : '') + ')');
       } else addLog((prep.stop || !running ? 'Parada: ' : 'Não deu: ') + item.t);
-      if (player) { player.destroy(); player = null; }
-      song = null; prep = null;
+      if (player && player !== ytPl) player.destroy();
+      player = null; song = null; prep = null;
       if (running) setTimeout(loop, 800);
       else { say('Parado.'); if (lock) { lock.release().catch(() => {}); lock = null; } }
     }
@@ -1808,6 +1854,7 @@
   if (!qs0.get('sala')) { renderLib(); requestAnimationFrame(tick); }
   const qs = new URLSearchParams(location.search);
   const shared = [qs.get('url'), qs.get('text'), qs.get('title')].filter(Boolean).join(' ');
+  if (!qs.get('sala')) { let f = null; try { f = JSON.parse(localStorage.getItem('kc-prep') || 'null'); } catch (e) {} if (f && typeof f.code === 'string') { preparerMode(f.code.replace(/[^a-z0-9]/gi, ''), Math.min(1, +f.b || 0)); return; } }
   if (qs.get('sala') && qs.has('prep')) { preparerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
   if (qs.get('sala')) { singerMode(qs.get('sala').replace(/[^a-z0-9]/gi, ''), Math.min(1, +qs.get('b') || 0)); return; }
   if (shared) {
